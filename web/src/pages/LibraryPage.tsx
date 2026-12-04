@@ -2,6 +2,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Loader2, RefreshCw } from 'lucide-react'
 import { useState } from 'react'
 import { toast } from 'sonner'
+import { SidebarTrigger } from '@/components/AppShell'
 import { BookCard } from '@/components/library/BookCard'
 import { JobCard } from '@/components/library/JobCard'
 import { UploadDropzone } from '@/components/library/UploadDropzone'
@@ -50,16 +51,33 @@ export function LibraryPage() {
   const totalChunks = docs?.reduce((sum, doc) => sum + doc.chunk_count, 0) ?? 0
 
   return (
-    <ScrollArea className="h-full">
-      <div className="mx-auto w-full max-w-5xl space-y-6 px-4 py-8 sm:px-6">
-        <header className="flex flex-wrap items-end justify-between gap-4">
-          <div>
-            <h1 className="text-xl font-semibold tracking-tight">知识库</h1>
-            <p className="tabular mt-1 text-sm text-muted-foreground">
+    <div className="flex h-full min-h-0 flex-col">
+      <header className="flex h-13 shrink-0 items-center justify-between gap-2 px-3 sm:px-4">
+        <div className="flex min-w-0 items-center gap-2">
+          <SidebarTrigger />
+          <h1 className="truncate px-1.5 text-[15px] font-medium text-foreground/90">知识库</h1>
+        </div>
+        <Button
+          variant="outline"
+          size="sm"
+          className="rounded-full"
+          disabled={ingest.busy}
+          onClick={() => setConfirmRescan(true)}
+        >
+          {ingest.rescan.isPending ? <Loader2 className="animate-spin" /> : <RefreshCw />}
+          重新扫描
+        </Button>
+      </header>
+
+      <ScrollArea className="min-h-0 flex-1">
+        <div className="mx-auto w-full max-w-4xl space-y-6 px-4 pt-3 pb-10 sm:px-6">
+          <div className="space-y-1">
+            <h2 className="text-2xl font-semibold tracking-tight">文档管理</h2>
+            <p className="tabular text-sm text-muted-foreground">
               {docs ? (
                 <>
-                  共 <span className="text-foreground">{docs.length}</span> 本书，
-                  <span className="text-foreground"> {totalChunks.toLocaleString()}</span> 个片段
+                  共 <span className="font-medium text-foreground">{docs.length}</span> 份文档，
+                  <span className="font-medium text-foreground">{totalChunks.toLocaleString()}</span> 个索引片段
                 </>
               ) : documents.isError ? (
                 '无法加载书目'
@@ -68,61 +86,57 @@ export function LibraryPage() {
               )}
             </p>
           </div>
-          <Button variant="outline" disabled={ingest.busy} onClick={() => setConfirmRescan(true)}>
-            {ingest.rescan.isPending ? <Loader2 className="animate-spin" /> : <RefreshCw />}
-            重新扫描
-          </Button>
-        </header>
 
-        <UploadDropzone
-          disabled={ingest.busy}
-          uploading={ingest.upload.isPending}
-          progress={ingest.uploadProgress}
-          onFile={(file) => ingest.upload.mutate(file)}
-        />
+          <UploadDropzone
+            disabled={ingest.busy}
+            uploading={ingest.upload.isPending}
+            progress={ingest.uploadProgress}
+            onFile={(file) => ingest.upload.mutate(file)}
+          />
 
-        {ingest.job && <JobCard job={ingest.job} onDismiss={ingest.dismiss} />}
+          {ingest.job && <JobCard job={ingest.job} onDismiss={ingest.dismiss} />}
 
-        {documents.isLoading && (
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3" aria-hidden>
-            {[0, 1, 2].map((i) => (
-              <div key={i} className="h-32 animate-pulse rounded-xl bg-muted" />
-            ))}
-          </div>
-        )}
-        {documents.isError && (
-          <div className="rounded-xl border border-dashed px-6 py-10 text-center text-sm text-muted-foreground">
-            {documents.error instanceof ApiError && documents.error.status === 503
-              ? '索引不存在或为空：请先运行 ragbase ingest 建立索引，再重启服务。'
-              : documents.error instanceof Error
-                ? documents.error.message
-                : '加载失败'}
-            <div className="mt-3">
-              <Button variant="outline" size="sm" onClick={() => void documents.refetch()}>
-                重试
-              </Button>
+          {documents.isLoading && (
+            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3" aria-hidden>
+              {[0, 1, 2].map((i) => (
+                <div key={i} className="h-32 animate-pulse rounded-2xl bg-muted" />
+              ))}
             </div>
-          </div>
-        )}
-        {docs && docs.length === 0 && (
-          <div className="rounded-xl border border-dashed px-6 py-10 text-center text-sm text-muted-foreground">
-            还没有文档。上传一份 PDF / Word / Markdown，或把文件放进数据目录后点击“重新扫描”。
-          </div>
-        )}
-        {docs && docs.length > 0 && (
-          <ul className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            {docs.map((doc) => (
-              <li key={doc.name}>
-                <BookCard
-                  doc={doc}
-                  deleting={remove.isPending && remove.variables === doc.name}
-                  onDelete={() => setPendingDelete(doc)}
-                />
-              </li>
-            ))}
-          </ul>
-        )}
-      </div>
+          )}
+          {documents.isError && (
+            <div className="rounded-2xl border border-dashed px-6 py-10 text-center text-sm text-muted-foreground">
+              {documents.error instanceof ApiError && documents.error.status === 503
+                ? '索引不存在或为空：请先运行 ragbase ingest 建立索引，再重启服务。'
+                : documents.error instanceof Error
+                  ? documents.error.message
+                  : '加载失败'}
+              <div className="mt-3">
+                <Button variant="outline" size="sm" onClick={() => void documents.refetch()}>
+                  重试
+                </Button>
+              </div>
+            </div>
+          )}
+          {docs && docs.length === 0 && (
+            <div className="rounded-2xl border border-dashed px-6 py-10 text-center text-sm text-muted-foreground">
+              还没有文档。上传一份 PDF / Word / Markdown，或把文件放进数据目录后点击“重新扫描”。
+            </div>
+          )}
+          {docs && docs.length > 0 && (
+            <ul className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+              {docs.map((doc) => (
+                <li key={doc.name}>
+                  <BookCard
+                    doc={doc}
+                    deleting={remove.isPending && remove.variables === doc.name}
+                    onDelete={() => setPendingDelete(doc)}
+                  />
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      </ScrollArea>
 
       <AlertDialog open={confirmRescan} onOpenChange={setConfirmRescan}>
         <AlertDialogContent>
@@ -155,7 +169,7 @@ export function LibraryPage() {
               variant="destructive"
               disabled={remove.isPending}
               onClick={(event) => {
-                event.preventDefault() // 等删除完成后再关闭对话框，期间显示进度
+                event.preventDefault()
                 if (pendingDelete) remove.mutate(pendingDelete.name)
               }}
             >
@@ -165,6 +179,6 @@ export function LibraryPage() {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-    </ScrollArea>
+    </div>
   )
 }

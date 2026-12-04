@@ -6,7 +6,6 @@ import { cn } from '@/lib/utils'
 
 export const ACCEPTED_EXTENSIONS = ['.pdf', '.docx', '.md', '.markdown', '.txt']
 
-/** 客户端预检：返回错误文案，通过则返回 null。大小上限由服务端（RAG_MAX_UPLOAD_MB）判定，超限会收到 413。 */
 export function validateFile(file: File): string | null {
   const name = file.name
   const dot = name.lastIndexOf('.')
@@ -55,8 +54,8 @@ export function UploadDropzone({ disabled, uploading, progress, onFile }: Props)
         if (!disabled) handle(event.dataTransfer.files)
       }}
       className={cn(
-        'relative rounded-xl border border-dashed bg-card/60 transition-colors duration-150',
-        dragging && 'border-primary bg-primary/5',
+        'relative rounded-2xl border border-dashed border-border bg-muted/35 transition-colors duration-150 hover:bg-muted/60',
+        dragging && 'border-foreground/50 bg-accent',
         disabled && 'opacity-60',
       )}
     >
@@ -64,9 +63,13 @@ export function UploadDropzone({ disabled, uploading, progress, onFile }: Props)
         type="button"
         disabled={disabled}
         onClick={() => input.current?.click()}
-        className="flex w-full flex-col items-center gap-1.5 rounded-xl px-6 py-7 text-center focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none"
+        className="flex w-full flex-col items-center gap-1.5 rounded-2xl px-6 py-7 text-center focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none"
       >
-        {uploading ? <Loader2 className="size-5 animate-spin text-primary" /> : <FileUp className="size-5 text-primary" />}
+        {uploading ? (
+          <Loader2 className="size-5 animate-spin text-foreground" />
+        ) : (
+          <FileUp className="size-5 text-muted-foreground" />
+        )}
         <span className="text-sm font-medium">
           {uploading ? '上传中…' : dragging ? '松开以上传' : '拖拽文件到这里，或点击选择'}
         </span>
@@ -86,7 +89,7 @@ export function UploadDropzone({ disabled, uploading, progress, onFile }: Props)
         accept={ACCEPTED_EXTENSIONS.join(',')}
         onChange={(event) => {
           handle(event.target.files)
-          event.target.value = '' // 允许再次选择同一个文件
+          event.target.value = ''
         }}
       />
     </div>

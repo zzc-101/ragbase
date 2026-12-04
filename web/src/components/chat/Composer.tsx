@@ -12,14 +12,15 @@ interface Props {
   onSourcesChange: (sources: string[]) => void
   onSend: (text: string) => void
   onStop: () => void
+  /** 空对话居中态：去掉外层底部留白与快捷键提示 */
+  centered?: boolean
 }
 
-export function Composer({ streaming, sources, onSourcesChange, onSend, onStop }: Props) {
+export function Composer({ streaming, sources, onSourcesChange, onSend, onStop, centered = false }: Props) {
   const [value, setValue] = useState('')
   const area = useRef<HTMLTextAreaElement>(null)
   const composing = useRef(false)
 
-  // 随内容自动增高（上限由 max-h 控制，超出后内部滚动）
   useEffect(() => {
     const el = area.current
     if (!el) return
@@ -36,29 +37,34 @@ export function Composer({ streaming, sources, onSourcesChange, onSend, onStop }
   }
 
   return (
-    <div className="shrink-0 bg-background px-3 pt-2 pb-3 sm:px-4 sm:pb-4">
-      <div className="mx-auto w-full max-w-[720px]">
-        <div className="rounded-2xl border bg-card transition-shadow duration-150 focus-within:border-primary/50 focus-within:ring-[3px] focus-within:ring-ring/20">
+    <div className={cn('w-full shrink-0', centered ? '' : 'bg-background px-3 pt-2 pb-3 sm:px-4 sm:pb-4')}>
+      <div className="mx-auto w-full max-w-[768px]">
+        <div
+          className={cn(
+            'rounded-[26px] border border-border/90 bg-composer shadow-[0_2px_12px_rgba(0,0,0,0.05)] transition-[border-color,box-shadow] duration-150',
+            'focus-within:border-foreground/25 focus-within:shadow-[0_4px_20px_rgba(0,0,0,0.08)]',
+            'dark:border-white/10 dark:shadow-none dark:focus-within:border-white/20',
+          )}
+        >
           <textarea
             ref={area}
             value={value}
             rows={1}
             maxLength={MAX_LENGTH}
-            placeholder="问点什么…"
+            placeholder="向知识库提问…"
             aria-label="输入问题"
             onChange={(event) => setValue(event.target.value)}
             onCompositionStart={() => (composing.current = true)}
             onCompositionEnd={() => (composing.current = false)}
             onKeyDown={(event) => {
-              // 输入法选词时的回车不发送（Safari 在 compositionend 之后的那次 keydown 的 keyCode 是 229）
               if (event.key !== 'Enter' || event.shiftKey) return
               if (composing.current || event.nativeEvent.isComposing || event.keyCode === 229) return
               event.preventDefault()
               submit()
             }}
-            className="block max-h-48 min-h-[2.75rem] w-full resize-none bg-transparent px-4 pt-3 pb-1 text-[15px] leading-relaxed outline-none placeholder:text-muted-foreground"
+            className="block max-h-48 min-h-[3rem] w-full resize-none bg-transparent px-5 pt-3.5 pb-1.5 text-[15px] leading-relaxed outline-none placeholder:text-muted-foreground"
           />
-          <div className="flex items-center justify-between px-2 pb-2">
+          <div className="flex items-center justify-between px-3 pb-2.5">
             <ScopePopover selected={sources} onChange={onSourcesChange} />
             <div className="flex items-center gap-2">
               {value.length > MAX_LENGTH * 0.9 && (
@@ -67,19 +73,33 @@ export function Composer({ streaming, sources, onSourcesChange, onSend, onStop }
                 </span>
               )}
               {streaming ? (
-                <Button size="sm" variant="outline" onClick={onStop} aria-label="停止生成">
-                  <Square className="fill-current" />
-                  停止
+                <Button
+                  size="icon-sm"
+                  className="size-8 rounded-full"
+                  onClick={onStop}
+                  aria-label="停止生成"
+                >
+                  <Square className="size-3.5 fill-current" />
                 </Button>
               ) : (
-                <Button size="icon-sm" onClick={submit} disabled={!canSend} aria-label="发送">
-                  <ArrowUp />
+                <Button
+                  size="icon-sm"
+                  className="size-8 rounded-full"
+                  onClick={submit}
+                  disabled={!canSend}
+                  aria-label="发送"
+                >
+                  <ArrowUp className="size-4" />
                 </Button>
               )}
             </div>
           </div>
         </div>
-        <p className="mt-2 text-center text-xs text-muted-foreground">Enter 发送，Shift + Enter 换行</p>
+        {!centered && (
+          <p className="mt-2 text-center text-[11px] text-muted-foreground/80">
+            回答基于知识库检索片段生成，请结合引用原文核对
+          </p>
+        )}
       </div>
     </div>
   )

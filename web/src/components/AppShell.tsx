@@ -1,68 +1,119 @@
-import { BookOpen, MessageSquare, Stethoscope } from 'lucide-react'
-import { Link, Outlet, useLocation } from 'react-router'
-import { useChat } from '@/hooks/useChat'
+import { PanelLeft, SquarePen } from 'lucide-react'
+import { createContext, useCallback, useContext, useState } from 'react'
+import { Link, Outlet } from 'react-router'
+import { SessionSidebar } from '@/components/chat/SessionSidebar'
+import { Button } from '@/components/ui/button'
+import { Sheet, SheetContent, SheetDescription, SheetTitle } from '@/components/ui/sheet'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import { useMediaQuery } from '@/hooks/useMediaQuery'
+import { safeStorage } from '@/lib/storage'
 import { cn } from '@/lib/utils'
-import { StatusPill } from './StatusPill'
-import { ThemeToggle } from './ThemeToggle'
 
-function Wordmark() {
+const SIDEBAR_COLLAPSED_KEY = 'rag.sidebar.collapsed'
+
+interface ShellContextValue {
+  /** 侧边栏当前是否处于隐藏状态（桌面端收起或移动端） */
+  sidebarHidden: boolean
+  openSidebar: () => void
+}
+
+const ShellContext = createContext<ShellContextValue>({
+  sidebarHidden: false,
+  openSidebar: () => {},
+})
+
+export function useShell() {
+  return useContext(ShellContext)
+}
+
+/** 侧边栏收起或移动端时，在页面左上角展示“展开侧栏 + 新对话”按钮（ChatGPT 风格）。 */
+export function SidebarTrigger({ showNewChat = true }: { showNewChat?: boolean }) {
+  const { sidebarHidden, openSidebar } = useShell()
+  if (!sidebarHidden) return null
   return (
-    <div className="flex items-center gap-2.5">
-      <span className="grid size-6 place-items-center rounded-md bg-primary" aria-hidden>
-        <span className="grid gap-[3px]">
-          <span className="block h-[2px] w-3 rounded-full bg-primary-foreground" />
-          <span className="block h-[2px] w-3 rounded-full bg-primary-foreground/80" />
-          <span className="block h-[2px] w-2 rounded-full bg-primary-foreground/60" />
-        </span>
-      </span>
-      <span className="hidden text-[15px] font-semibold tracking-wide sm:inline">RAG 知识库</span>
+    <div className="flex items-center gap-0.5">
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            aria-label="展开侧边栏"
+            className="text-muted-foreground hover:text-foreground"
+            onClick={openSidebar}
+          >
+            <PanelLeft className="size-[18px]" />
+          </Button>
+        </TooltipTrigger>
+        <TooltipContent side="bottom">展开侧边栏</TooltipContent>
+      </Tooltip>
+      {showNewChat && (
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button asChild variant="ghost" size="icon-sm" className="text-muted-foreground hover:text-foreground">
+              <Link to="/" aria-label="新对话">
+                <SquarePen className="size-[18px]" />
+              </Link>
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent side="bottom">新对话</TooltipContent>
+        </Tooltip>
+      )}
     </div>
   )
 }
 
-const navClass = (isActive: boolean) =>
-  cn(
-    'inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-md px-2 text-sm sm:px-3 transition-colors focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none',
-    isActive ? 'bg-accent font-medium text-foreground' : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground',
-  )
-
 export function AppShell() {
-  const { sessionId } = useChat()
-  const { pathname } = useLocation()
-  const chatHome = sessionId ? `/c/${sessionId}` : '/'
-  const inLibrary = pathname.startsWith('/library')
-  const inDiagnose = pathname.startsWith('/diagnose')
-  const inChat = !inLibrary && !inDiagnose
+  const desktop = useMediaQuery('(min-width: 768px)')
+  const [collapsed, setCollapsed] = useState(() => safeStorage.get('local', SIDEBAR_COLLAPSED_KEY) === '1')
+  const [mobileOpen, setMobileOpen] = useState(false)
+
+  const collapseDesktop = useCallback(() => {
+    setCollapsed(true)
+    safeStorage.set('local', SIDEBAR_COLLAPSED_KEY, '1')
+  }, [])
+
+  const openSidebar = useCallback(() => {
+    if (desktop) {
+      setCollapsed(false)
+      safeStorage.set('local', SIDEBAR_COLLAPSED_KEY, null)
+    } else {
+      setMobileOpen(true)
+    }
+  }, [desktop])
+
+  const sidebarHidden = !desktop || collapsed
+
   return (
-    <div className="flex h-full flex-col">
-      <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b bg-background px-3 sm:px-4">
-        <div className="flex min-w-0 items-center gap-3 sm:gap-6">
-          <Link to={chatHome} aria-label="RAG 知识库 首页" className="rounded-md focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none">
-            <Wordmark />
-          </Link>
-          <nav className="flex items-center gap-1" aria-label="主导航">
-            <Link to={chatHome} className={navClass(inChat)} aria-current={inChat ? 'page' : undefined}>
-              <MessageSquare className="hidden size-4 sm:block" />
-              对话
-            </Link>
-            <Link to="/library" className={navClass(inLibrary)} aria-current={inLibrary ? 'page' : undefined}>
-              <BookOpen className="hidden size-4 sm:block" />
-              知识库
-            </Link>
-            <Link to="/diagnose" className={navClass(inDiagnose)} aria-current={inDiagnose ? 'page' : undefined}>
-              <Stethoscope className="hidden size-4 sm:block" />
-              体检
-            </Link>
-          </nav>
-        </div>
-        <div className="flex shrink-0 items-center gap-1 sm:gap-2">
-          <StatusPill />
-          <ThemeToggle />
-        </div>
-      </header>
-      <main className="min-h-0 flex-1">
-        <Outlet />
-      </main>
-    </div>
+    <ShellContext.Provider value={{ sidebarHidden, openSidebar }}>
+      <div className="flex h-full min-h-0 bg-background text-foreground">
+        {desktop && (
+          <aside
+            aria-label="侧边栏"
+            className={cn(
+              'relative shrink-0 overflow-hidden transition-[width] duration-200 ease-out',
+              collapsed ? 'w-0' : 'w-[260px] border-r border-border/60',
+            )}
+          >
+            <div inert={collapsed} className="h-full w-[260px]">
+              <SessionSidebar onCollapse={collapseDesktop} />
+            </div>
+          </aside>
+        )}
+
+        <main className="flex min-h-0 min-w-0 flex-1 flex-col">
+          <Outlet />
+        </main>
+
+        {!desktop && (
+          <Sheet open={mobileOpen} onOpenChange={setMobileOpen}>
+            <SheetContent side="left" className="w-[min(84vw,280px)] p-0" showCloseButton={false}>
+              <SheetTitle className="sr-only">导航与会话列表</SheetTitle>
+              <SheetDescription className="sr-only">切换页面、选择历史会话或开始新对话</SheetDescription>
+              <SessionSidebar onNavigate={() => setMobileOpen(false)} />
+            </SheetContent>
+          </Sheet>
+        )}
+      </div>
+    </ShellContext.Provider>
   )
 }

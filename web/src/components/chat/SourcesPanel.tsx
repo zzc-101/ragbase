@@ -1,4 +1,4 @@
-import { ChevronDown, ChevronUp, PanelRightClose } from 'lucide-react'
+import { ChevronDown, ChevronUp, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { ScrollArea } from '@/components/ui/scroll-area'
@@ -10,7 +10,6 @@ import { cn } from '@/lib/utils'
 interface Props {
   citations: Citation[]
   selectedN: number | null
-  /** 为 true 时说明有可查看的回答但它没有引用（例如拒答），否则是还没选中任何回答 */
   hasAnswer: boolean
   onClose?: () => void
 }
@@ -29,12 +28,12 @@ function CitationCard({ citation, selected }: { citation: Citation; selected: bo
     <li
       ref={ref}
       className={cn(
-        'rounded-xl border bg-card p-3.5 transition-[border-color,box-shadow] duration-200',
-        selected && 'border-primary/60 ring-[3px] ring-primary/15',
+        'rounded-2xl border border-border/70 bg-card p-3.5 transition-[border-color,box-shadow] duration-200',
+        selected && 'border-foreground/40 ring-2 ring-foreground/10',
       )}
     >
       <div className="flex items-start gap-2.5">
-        <span className="tabular mt-0.5 grid h-5 min-w-5 shrink-0 place-items-center rounded-md bg-primary/10 px-1 text-[11px] font-medium text-primary">
+        <span className="tabular mt-0.5 grid h-5 min-w-5 shrink-0 place-items-center rounded-full bg-muted px-1.5 text-[11px] font-medium text-foreground">
           {citation.n}
         </span>
         <div className="min-w-0 flex-1 space-y-0.5">
@@ -50,7 +49,7 @@ function CitationCard({ citation, selected }: { citation: Citation; selected: bo
           {citation.page != null && <p className="tabular text-xs text-muted-foreground">第 {citation.page} 页</p>}
         </div>
       </div>
-      <p className={cn('mt-2.5 text-[13px] leading-relaxed whitespace-pre-line text-foreground/90', !expanded && 'line-clamp-4')}>
+      <p className={cn('mt-2.5 text-[13px] leading-relaxed whitespace-pre-line text-foreground/85', !expanded && 'line-clamp-4')}>
         {citation.text}
       </p>
       <div className="mt-2 flex items-center justify-between">
@@ -75,19 +74,19 @@ function CitationCard({ citation, selected }: { citation: Citation; selected: bo
 export function SourcesPanel({ citations, selectedN, hasAnswer, onClose }: Props) {
   return (
     <div className="flex h-full min-h-0 flex-col bg-background">
-      <div className="flex h-11 shrink-0 items-center justify-between border-b px-4">
-        <h2 className="text-sm font-medium">
-          依据 {citations.length > 0 && <span className="tabular text-muted-foreground">· {citations.length}</span>}
+      <div className="flex h-13 shrink-0 items-center justify-between px-4">
+        <h2 className="text-sm font-semibold">
+          参考依据 {citations.length > 0 && <span className="tabular font-normal text-muted-foreground">· {citations.length}</span>}
         </h2>
         {onClose && (
-          <Button variant="ghost" size="icon-sm" onClick={onClose} aria-label="收起依据面板">
-            <PanelRightClose />
+          <Button variant="ghost" size="icon-sm" className="text-muted-foreground hover:text-foreground" onClick={onClose} aria-label="关闭依据面板">
+            <X className="size-4" />
           </Button>
         )}
       </div>
       {citations.length > 0 ? (
         <ScrollArea className="min-h-0 flex-1">
-          <ul className="space-y-3 p-4">
+          <ul className="space-y-3 px-4 pb-6">
             {citations.map((citation) => (
               <CitationCard key={citation.chunk_id + citation.n} citation={citation} selected={citation.n === selectedN} />
             ))}

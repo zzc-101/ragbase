@@ -1,11 +1,11 @@
 import { Button } from '@/components/ui/button'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { useHealth } from '@/hooks/queries'
 import { useAuth } from '@/hooks/useAuth'
 import { ApiError, type Health, type ModelInfo } from '@/lib/api'
 import { replaceKey } from '@/lib/auth'
 import { relativeTime } from '@/lib/time'
 import { cn } from '@/lib/utils'
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 
 type Tone = 'ok' | 'warn' | 'bad' | 'idle'
 
@@ -19,16 +19,15 @@ const DOT: Record<Tone, string> = {
 
 function summarize(health: Health | undefined, offline: boolean, locked: boolean): { tone: Tone; label: string } {
   if (locked) return { tone: 'warn', label: '需要密钥' }
-  if (offline) return { tone: 'bad', label: '离线' }
-  if (!health) return { tone: 'idle', label: '检测中' }
-  if (health.status === 'ok' && health.agent_ready) return { tone: 'ok', label: '就绪' }
-  if (health.status === 'ok') return { tone: 'warn', label: '仅检索' }
-  return { tone: 'bad', label: '未就绪' }
+  if (offline) return { tone: 'bad', label: '服务离线' }
+  if (!health) return { tone: 'idle', label: '检测中…' }
+  if (health.status === 'ok' && health.agent_ready) return { tone: 'ok', label: '服务就绪' }
+  if (health.status === 'ok') return { tone: 'warn', label: '仅检索模式' }
+  return { tone: 'bad', label: '索引未就绪' }
 }
 
 const PROVIDER_LABEL: Record<string, string> = { local: '本地', openai: '云端', api: '云端' }
 
-/** 模型一行：“本地 · 模型名”或“云端 · 模型名”；reranker 为 none 时显示“未启用（不精排）”。模型名可能很长，放在可换行、可悬停查看的 span 里。 */
 function modelText(info: ModelInfo | undefined): string {
   if (!info) return '—'
   if (info.provider === 'none') return '未启用（不精排）'
@@ -48,7 +47,7 @@ function Row({ label, children }: { label: string; children: React.ReactNode }) 
 export function StatusPill() {
   const { data, isError, error } = useHealth()
   const auth = useAuth()
-  const locked = error instanceof ApiError && error.status === 401 // 启用了鉴权但没有有效密钥
+  const locked = error instanceof ApiError && error.status === 401
   const { tone, label } = summarize(data, isError, locked)
   const health = isError ? undefined : data
 
@@ -58,13 +57,18 @@ export function StatusPill() {
         <button
           type="button"
           aria-label={`服务状态：${label}`}
-          className="inline-flex h-8 items-center gap-2 rounded-full border bg-card px-3 text-xs text-foreground transition-colors hover:bg-accent focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none"
+          className="inline-flex h-9 min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2.5 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none"
         >
-          <span className={cn('size-2 rounded-full', DOT[tone])} aria-hidden />
-          {label}
+          <span className={cn('size-2 shrink-0 rounded-full', DOT[tone])} aria-hidden />
+          <span className="truncate font-medium text-foreground/90">{label}</span>
+          {health?.llm_model && (
+            <span className="ml-auto hidden max-w-[90px] truncate text-[11px] text-muted-foreground sm:inline">
+              {health.llm_model}
+            </span>
+          )}
         </button>
       </PopoverTrigger>
-      <PopoverContent align="end" className="w-80 max-w-[calc(100vw-2rem)] p-4 text-sm">
+      <PopoverContent side="top" align="start" className="w-80 max-w-[calc(100vw-2rem)] rounded-2xl p-4 text-sm">
         <div className="mb-2 flex items-center gap-2 font-medium">
           <span className={cn('size-2 rounded-full', DOT[tone])} aria-hidden />
           {label}

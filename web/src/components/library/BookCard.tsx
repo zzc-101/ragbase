@@ -10,7 +10,7 @@ import { displayBookName } from '@/lib/books'
 export function BookCard({ doc, onDelete, deleting }: { doc: DocumentInfo; onDelete: () => void; deleting: boolean }) {
   const coverage = doc.chunk_count > 0 ? Math.round((doc.heading_chunks / doc.chunk_count) * 100) : 0
   return (
-    <Card className="gap-0 py-0 transition-colors duration-150 hover:border-primary/30">
+    <Card className="gap-0 rounded-2xl border-border/75 py-0 shadow-none transition-colors duration-150 hover:border-foreground/25">
       <CardContent className="flex h-full flex-col gap-4 p-4">
         <div className="flex items-start justify-between gap-2">
           <Tooltip>
@@ -37,7 +37,7 @@ export function BookCard({ doc, onDelete, deleting }: { doc: DocumentInfo; onDel
               <Layers className="size-3.5" />
               <span className="tabular">{doc.chunk_count.toLocaleString()}</span> 个片段
             </span>
-            <Badge variant={doc.has_headings ? 'secondary' : 'outline'} className={doc.has_headings ? 'text-primary' : 'text-muted-foreground'}>
+            <Badge variant={doc.has_headings ? 'secondary' : 'outline'} className="rounded-full font-normal">
               {doc.has_headings ? '有章节' : '无章节'}
             </Badge>
           </div>

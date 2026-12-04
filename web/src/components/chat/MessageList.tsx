@@ -16,7 +16,7 @@ interface Props {
 const STICK_THRESHOLD = 80 // 距底部多少像素以内算“跟随”
 
 /** 消息列表：流式输出时自动滚到底，用户向上翻看后就不再抢滚动；发新消息时重新跟随。 */
-export function MessageList({ messages, streaming, onSelectCitation, onOpenSources, onRetry }: Props) {
+export function MessageList({ messages, streaming: _streaming, onSelectCitation, onOpenSources, onRetry }: Props) {
   const viewport = useRef<HTMLDivElement>(null)
   const stick = useRef(true)
   const [showJump, setShowJump] = useState(false)
@@ -34,7 +34,6 @@ export function MessageList({ messages, streaming, onSelectCitation, onOpenSourc
     setShowJump(!near)
   }, [])
 
-  // 用户消息一出现（= 刚发送 / 刚载入会话）就回到底部并重新跟随
   const lastUserId = [...messages].reverse().find((m) => m.role === 'user')?.id
   useEffect(() => {
     stick.current = true
@@ -48,7 +47,12 @@ export function MessageList({ messages, streaming, onSelectCitation, onOpenSourc
   return (
     <div className="relative min-h-0 flex-1">
       <ScrollArea className="h-full" viewportRef={viewport} onViewportScroll={onScroll}>
-        <div className="mx-auto w-full max-w-[720px] space-y-8 px-3 pt-6 pb-8 sm:px-4" role="log" aria-live="off" aria-label="对话消息">
+        <div
+          className="mx-auto w-full max-w-[768px] space-y-7 px-3 pt-4 pb-10 sm:px-4"
+          role="log"
+          aria-live="off"
+          aria-label="对话消息"
+        >
           {messages.map((message) => (
             <MessageView
               key={message.id}
@@ -60,19 +64,19 @@ export function MessageList({ messages, streaming, onSelectCitation, onOpenSourc
           ))}
         </div>
       </ScrollArea>
-      {showJump && streaming && (
+      {showJump && (
         <Button
           variant="outline"
-          size="sm"
-          className="absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full bg-card shadow-sm"
+          size="icon-sm"
+          aria-label="回到底部"
+          className="absolute bottom-3 left-1/2 size-8 -translate-x-1/2 rounded-full bg-background shadow-md hover:bg-accent"
           onClick={() => {
             stick.current = true
             setShowJump(false)
             scrollToBottom(true)
           }}
         >
-          <ArrowDown />
-          回到底部
+          <ArrowDown className="size-4" />
         </Button>
       )}
     </div>

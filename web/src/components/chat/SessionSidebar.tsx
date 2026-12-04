@@ -1,8 +1,10 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { PanelLeftClose, PanelLeftOpen, Plus, Trash2 } from 'lucide-react'
+import { BookOpen, PanelLeftClose, SquarePen, Stethoscope, Trash2 } from 'lucide-react'
 import { useState } from 'react'
-import { Link, useNavigate } from 'react-router'
+import { Link, useLocation, useNavigate } from 'react-router'
 import { toast } from 'sonner'
+import { StatusPill } from '@/components/StatusPill'
+import { ThemeToggle } from '@/components/ThemeToggle'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -16,220 +18,188 @@ import {
 import { Button } from '@/components/ui/button'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
-import { useSessions, queryKeys } from '@/hooks/queries'
+import { queryKeys, useDocuments, useSessions } from '@/hooks/queries'
 import { useChat } from '@/hooks/useChat'
 import { ApiError, deleteSession, type SessionSummary } from '@/lib/api'
-import { relativeTime } from '@/lib/time'
 import { cn } from '@/lib/utils'
 
-const RAIL_MAX = 8 // 收起成图标栏时最多显示几个会话
-
 interface Props {
-  activeId: string | undefined
-  /** 选中会话 / 新建对话后回调（窄屏下用来关闭抽屉） */
+  /** 选中导航项或会话后的回调（移动端用来关闭抽屉） */
   onNavigate?: () => void
-  /** 仅常驻侧栏（≥768px）传入：是否收起成图标栏，以及切换回调；抽屉里不传 */
-  collapsed?: boolean
-  onToggleCollapsed?: () => void
+  /** 桌面端传入：收起侧边栏 */
+  onCollapse?: () => void
 }
 
-function IconTip({ label, children }: { label: string; children: React.ReactNode }) {
+function BrandMark() {
   return (
-    <Tooltip>
-      <TooltipTrigger asChild>{children}</TooltipTrigger>
-      <TooltipContent side="right">{label}</TooltipContent>
-    </Tooltip>
+    <span className="grid size-7 place-items-center rounded-lg bg-foreground text-background" aria-hidden>
+      <span className="grid gap-[2.5px]">
+        <span className="block h-[2px] w-3 rounded-full bg-current" />
+        <span className="block h-[2px] w-3 rounded-full bg-current opacity-80" />
+        <span className="block h-[2px] w-2 rounded-full bg-current opacity-60" />
+      </span>
+    </span>
   )
 }
 
-export function SessionSidebar({ activeId, onNavigate, collapsed = false, onToggleCollapsed }: Props) {
+export function SessionSidebar({ onNavigate, onCollapse }: Props) {
+  const { pathname } = useLocation()
+  const { sessionId: activeChatId, forget } = useChat()
   const { data: sessions, isLoading, isError } = useSessions()
+  const { data: documents } = useDocuments()
   const queryClient = useQueryClient()
   const navigate = useNavigate()
-  const { forget } = useChat()
   const [pendingDelete, setPendingDelete] = useState<SessionSummary | null>(null)
+
+  const inLibrary = pathname.startsWith('/library')
+  const inDiagnose = pathname.startsWith('/diagnose')
+  const inNewChat = pathname === '/'
 
   const remove = useMutation({
     mutationFn: async (id: string) => {
       try {
         await deleteSession(id)
       } catch (error) {
-        if (!(error instanceof ApiError && error.status === 404)) throw error // 404 = 已经不在了，当作成功
+        if (!(error instanceof ApiError && error.status === 404)) throw error
       }
       return id
     },
     onSuccess: (id) => {
       forget(id)
       void queryClient.invalidateQueries({ queryKey: queryKeys.sessions })
-      if (id === activeId) navigate('/')
+      if (id === activeChatId) navigate('/')
       toast.success('已删除会话')
     },
     onError: (error) => toast.error('删除失败', { description: error instanceof Error ? error.message : undefined }),
     onSettled: () => setPendingDelete(null),
   })
 
-  // 收起时的图标栏：优先最近的会话，当前会话不在其中则顶掉最后一个
-  const railSessions = (() => {
-    const all = sessions ?? []
-    const first = all.slice(0, RAIL_MAX)
-    const active = all.find((s) => s.session_id === activeId)
-    return active && !first.includes(active) ? [...first.slice(0, RAIL_MAX - 1), active] : first
-  })()
-
-  const expanded = (
-    <>
-      <div className="flex items-center gap-1.5 p-3">
-        <Button asChild variant="outline" className="min-w-0 flex-1 justify-start bg-card">
-          <Link to="/" onClick={onNavigate}>
-            <Plus />
-            新对话
-          </Link>
-        </Button>
-        {onToggleCollapsed && (
-          <IconTip label="收起会话栏">
-            <Button variant="ghost" size="icon" aria-label="收起会话栏" className="text-muted-foreground" onClick={onToggleCollapsed}>
-              <PanelLeftClose />
-            </Button>
-          </IconTip>
-        )}
-      </div>
-      <ScrollArea className="min-h-0 flex-1">
-        <nav aria-label="会话列表" className="px-2 pb-3">
-          {isLoading && (
-            <div className="space-y-2 px-2 pt-1" aria-hidden>
-              {[0, 1, 2].map((i) => (
-                <div key={i} className="h-10 animate-pulse rounded-md bg-muted" />
-              ))}
-            </div>
-          )}
-          {isError && <p className="px-3 py-6 text-center text-sm text-muted-foreground">无法加载会话列表</p>}
-          {sessions && sessions.length === 0 && (
-            <p className="px-3 py-6 text-center text-sm text-muted-foreground">还没有对话</p>
-          )}
-          <ul className="space-y-0.5">
-            {sessions?.map((session) => {
-              const active = session.session_id === activeId
-              return (
-                <li key={session.session_id} className="group relative">
-                  <Link
-                    to={`/c/${session.session_id}`}
-                    onClick={onNavigate}
-                    aria-current={active ? 'page' : undefined}
-                    className={cn(
-                      'block rounded-lg px-3 py-2 pr-9 transition-colors duration-150 focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none',
-                      active ? 'bg-accent' : 'hover:bg-accent/60',
-                    )}
-                  >
-                    <span className="block truncate text-sm">{session.title}</span>
-                    <span className="block truncate text-xs text-muted-foreground">{relativeTime(session.updated_at)}</span>
-                  </Link>
-                  <Button
-                    variant="ghost"
-                    size="icon-xs"
-                    aria-label={`删除会话：${session.title}`}
-                    onClick={() => setPendingDelete(session)}
-                    className="absolute top-1/2 right-1.5 -translate-y-1/2 text-muted-foreground opacity-0 transition-opacity duration-150 group-focus-within:opacity-100 group-hover:opacity-100 hover:text-destructive focus-visible:opacity-100"
-                  >
-                    <Trash2 />
-                  </Button>
-                </li>
-              )
-            })}
-          </ul>
-        </nav>
-      </ScrollArea>
-    </>
-  )
-
-  const rail = (
-    <div className="flex h-full min-h-0 flex-col items-center gap-2 py-3">
-      <IconTip label="展开会话栏">
-        <Button variant="ghost" size="icon" aria-label="展开会话栏" className="text-muted-foreground" onClick={onToggleCollapsed}>
-          <PanelLeftOpen />
-        </Button>
-      </IconTip>
-      <IconTip label="新对话">
-        <Button asChild variant="outline" size="icon" className="bg-card">
-          <Link to="/" aria-label="新对话">
-            <Plus />
-          </Link>
-        </Button>
-      </IconTip>
-      <nav aria-label="最近会话" className="mt-1 min-h-0 w-full flex-1 overflow-y-auto">
-        <ul className="flex flex-col items-center gap-1.5 pb-1">
-          {railSessions.map((session) => {
-            const active = session.session_id === activeId
-            return (
-              <li key={session.session_id}>
-                <IconTip label={session.title}>
-                  <Link
-                    to={`/c/${session.session_id}`}
-                    aria-label={session.title}
-                    aria-current={active ? 'page' : undefined}
-                    className={cn(
-                      'grid size-9 place-items-center rounded-lg border text-sm font-medium transition-colors duration-150 focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none',
-                      active
-                        ? 'border-primary/40 bg-primary/10 text-primary'
-                        : 'border-transparent text-muted-foreground hover:bg-accent/60 hover:text-foreground',
-                    )}
-                  >
-                    {Array.from(session.title.trim())[0] ?? '#'}
-                  </Link>
-                </IconTip>
-              </li>
-            )
-          })}
-        </ul>
-      </nav>
-    </div>
-  )
-
-  const dialog = (
-    <AlertDialog open={pendingDelete !== null} onOpenChange={(open) => !open && setPendingDelete(null)}>
-      <AlertDialogContent>
-        <AlertDialogHeader>
-          <AlertDialogTitle>删除这个会话？</AlertDialogTitle>
-          <AlertDialogDescription>「{pendingDelete?.title}」的对话记录会被清空，无法恢复。</AlertDialogDescription>
-        </AlertDialogHeader>
-        <AlertDialogFooter>
-          <AlertDialogCancel>取消</AlertDialogCancel>
-          <AlertDialogAction variant="destructive" onClick={() => pendingDelete && remove.mutate(pendingDelete.session_id)}>
-            删除
-          </AlertDialogAction>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
-  )
-
-  // 抽屉：只有完整列表
-  if (!onToggleCollapsed) {
-    return (
-      <div className="flex h-full min-h-0 flex-col bg-sidebar">
-        {expanded}
-        {dialog}
-      </div>
+  const navItemClass = (active: boolean) =>
+    cn(
+      'flex h-9 items-center gap-2.5 rounded-lg px-2.5 text-sm transition-colors duration-150 focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none',
+      active ? 'bg-accent font-medium text-foreground' : 'text-foreground/85 hover:bg-accent/70 hover:text-foreground',
     )
-  }
 
-  // 常驻侧栏：完整列表与图标栏叠放，外层宽度过渡时两者交叉淡入淡出，内容本身宽度固定，不会被挤压变形
   return (
-    <div className="relative h-full min-h-0 overflow-hidden bg-sidebar">
-      <div
-        inert={collapsed}
-        className={cn(
-          'absolute inset-y-0 left-0 flex w-[220px] flex-col transition-opacity duration-200 lg:w-[260px]',
-          collapsed && 'pointer-events-none opacity-0',
-        )}
-      >
-        {expanded}
+    <div className="flex h-full min-h-0 flex-col bg-sidebar text-foreground">
+      {/* 顶部栏：品牌 + 收起 */}
+      <div className="flex h-13 shrink-0 items-center justify-between px-2.5">
+        <Link
+          to="/"
+          onClick={onNavigate}
+          className="flex items-center gap-2 rounded-lg px-1.5 py-1 transition-colors hover:bg-accent/70 focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none"
+        >
+          <BrandMark />
+          <span className="text-sm font-semibold tracking-tight">ragbase</span>
+        </Link>
+        <div className="flex items-center gap-0.5">
+          {onCollapse && (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label="收起侧边栏"
+                  className="text-muted-foreground hover:text-foreground"
+                  onClick={onCollapse}
+                >
+                  <PanelLeftClose className="size-[18px]" />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent side="right">收起侧边栏</TooltipContent>
+            </Tooltip>
+          )}
+        </div>
       </div>
-      <div
-        inert={!collapsed}
-        className={cn('absolute inset-y-0 left-0 w-14 transition-opacity duration-200', !collapsed && 'pointer-events-none opacity-0')}
-      >
-        {rail}
+
+      {/* 主功能导航 */}
+      <nav aria-label="主导航" className="shrink-0 space-y-0.5 px-2 pb-3">
+        <Link to="/" onClick={onNavigate} className={navItemClass(inNewChat && !activeChatId)}>
+          <SquarePen className="size-4 shrink-0 text-muted-foreground" />
+          <span>新对话</span>
+        </Link>
+        <Link to="/library" onClick={onNavigate} aria-current={inLibrary ? 'page' : undefined} className={navItemClass(inLibrary)}>
+          <BookOpen className="size-4 shrink-0 text-muted-foreground" />
+          <span className="flex-1 truncate">知识库</span>
+          {documents && documents.length > 0 && (
+            <span className="tabular text-xs text-muted-foreground">{documents.length}</span>
+          )}
+        </Link>
+        <Link to="/diagnose" onClick={onNavigate} aria-current={inDiagnose ? 'page' : undefined} className={navItemClass(inDiagnose)}>
+          <Stethoscope className="size-4 shrink-0 text-muted-foreground" />
+          <span>体检</span>
+        </Link>
+      </nav>
+
+      {/* 历史对话 */}
+      <div className="flex min-h-0 flex-1 flex-col">
+        <div className="px-4 pb-1.5 text-[11px] font-medium text-muted-foreground/80">历史对话</div>
+        <ScrollArea className="min-h-0 flex-1">
+          <nav aria-label="会话列表" className="px-2 pb-4">
+            {isLoading && (
+              <div className="space-y-1.5 px-2 pt-1" aria-hidden>
+                {[0, 1, 2, 3].map((i) => (
+                  <div key={i} className="h-8 animate-pulse rounded-lg bg-accent/60" />
+                ))}
+              </div>
+            )}
+            {isError && <p className="px-3 py-6 text-center text-xs text-muted-foreground">无法加载会话列表</p>}
+            {sessions && sessions.length === 0 && (
+              <p className="px-3 py-6 text-center text-xs text-muted-foreground">还没有历史对话</p>
+            )}
+            <ul className="space-y-0.5">
+              {sessions?.map((session) => {
+                const active = !inLibrary && !inDiagnose && session.session_id === activeChatId
+                return (
+                  <li key={session.session_id} className="group relative">
+                    <Link
+                      to={`/c/${session.session_id}`}
+                      onClick={onNavigate}
+                      aria-current={active ? 'page' : undefined}
+                      className={cn(
+                        'flex h-9 items-center rounded-lg px-2.5 pr-8 text-[13.5px] transition-colors duration-150 focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none',
+                        active ? 'bg-accent font-medium text-foreground' : 'text-foreground/85 hover:bg-accent/70',
+                      )}
+                    >
+                      <span className="truncate">{session.title}</span>
+                    </Link>
+                    <Button
+                      variant="ghost"
+                      size="icon-xs"
+                      aria-label={`删除会话：${session.title}`}
+                      onClick={() => setPendingDelete(session)}
+                      className="absolute top-1/2 right-1 -translate-y-1/2 text-muted-foreground opacity-0 transition-opacity duration-150 group-focus-within:opacity-100 group-hover:opacity-100 hover:bg-transparent hover:text-destructive focus-visible:opacity-100"
+                    >
+                      <Trash2 className="size-3.5" />
+                    </Button>
+                  </li>
+                )
+              })}
+            </ul>
+          </nav>
+        </ScrollArea>
       </div>
-      {dialog}
+
+      {/* 底部状态与主题 */}
+      <div className="flex shrink-0 items-center gap-1 border-t border-border/60 p-2">
+        <StatusPill />
+        <ThemeToggle />
+      </div>
+
+      <AlertDialog open={pendingDelete !== null} onOpenChange={(open) => !open && setPendingDelete(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>删除这个会话？</AlertDialogTitle>
+            <AlertDialogDescription>「{pendingDelete?.title}」的对话记录会被清空，无法恢复。</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>取消</AlertDialogCancel>
+            <AlertDialogAction variant="destructive" onClick={() => pendingDelete && remove.mutate(pendingDelete.session_id)}>
+              删除
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   )
 }

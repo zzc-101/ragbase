@@ -16,7 +16,7 @@ export function SourceLine({ citation }: { citation: Citation }) {
   )
 }
 
-/** 回答里的引用小标：悬停预览片段，点击在依据面板里定位。找不到对应片段（历史消息没有保存引用）时只显示成普通文字。 */
+/** 回答里的引用小标：悬停预览片段，点击在依据面板里定位。找不到对应片段时只显示成普通文字。 */
 export function CitationChip({ n, citation, onSelect }: { n: number; citation?: Citation; onSelect?: (n: number) => void }) {
   if (!citation) return <span className="text-muted-foreground">[{n}]</span>
   return (
@@ -26,12 +26,12 @@ export function CitationChip({ n, citation, onSelect }: { n: number; citation?: 
           type="button"
           onClick={() => onSelect?.(n)}
           aria-label={`引用 ${n}：${citation.source}`}
-          className="tabular mx-[1px] inline-flex h-[1.15rem] min-w-[1.15rem] -translate-y-px items-center justify-center rounded-md bg-primary/10 px-1 align-baseline text-[11px] leading-none font-medium text-primary transition-colors duration-150 hover:bg-primary/20 focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none"
+          className="tabular mx-[2px] inline-flex h-[1.2rem] min-w-[1.2rem] -translate-y-px items-center justify-center rounded-full bg-muted px-1.5 align-baseline text-[11px] leading-none font-medium text-foreground/80 transition-colors duration-150 hover:bg-foreground hover:text-background focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none"
         >
           {n}
         </button>
       </HoverCardTrigger>
-      <HoverCardContent className="w-80 space-y-2 p-3" align="start">
+      <HoverCardContent className="w-80 space-y-2 rounded-2xl p-3.5" align="start">
         <SourceLine citation={citation} />
         <p className="line-clamp-6 text-[13px] leading-relaxed whitespace-pre-line">{citation.text}</p>
       </HoverCardContent>

@@ -27,6 +27,7 @@
   --color-foreground: var(--foreground);
   --color-background: var(--background);
   --color-sidebar: var(--sidebar);
+  --color-composer: var(--composer);
   --color-user-bubble: var(--user-bubble);
   --color-warning: var(--warning);
   --color-success: var(--success);
@@ -39,56 +40,58 @@
   --radius-4xl: calc(var(--radius) * 2.6);
 }
 
-/* 安静的阅读者：纸张底色 + 墨色文字 + 唯一强调色（深青） */
+/* ChatGPT 极简中性色体系：纯白画布 + 浅灰侧栏 + 高对比黑白主按钮 */
 :root {
-  --background: #faf8f3;
-  --foreground: #1f2328;
+  --background: #ffffff;
+  --foreground: #0d0d0d;
   --card: #ffffff;
-  --card-foreground: #1f2328;
+  --card-foreground: #0d0d0d;
   --popover: #ffffff;
-  --popover-foreground: #1f2328;
-  --primary: #0f766e;
+  --popover-foreground: #0d0d0d;
+  --primary: #0d0d0d;
   --primary-foreground: #ffffff;
-  --secondary: #f2efe7;
-  --secondary-foreground: #1f2328;
-  --muted: #f2efe7;
-  --muted-foreground: #6b6f76;
-  --accent: #f0ede4;
-  --accent-foreground: #1f2328;
-  --destructive: #b42318;
-  --border: #e8e4da;
-  --input: #e8e4da;
-  --ring: #0f766e;
-  --radius: 0.625rem;
-  --sidebar: #f5f2ea;
-  --user-bubble: #e9f1ee;
-  --warning: #b45309;
-  --success: #15803d;
+  --secondary: #f4f4f4;
+  --secondary-foreground: #0d0d0d;
+  --muted: #f4f4f4;
+  --muted-foreground: #676767;
+  --accent: #ececec;
+  --accent-foreground: #0d0d0d;
+  --destructive: #dc2626;
+  --border: #e5e5e5;
+  --input: #e5e5e5;
+  --ring: #0d0d0d;
+  --radius: 0.75rem;
+  --sidebar: #f9f9f9;
+  --composer: #ffffff;
+  --user-bubble: #f4f4f4;
+  --warning: #d97706;
+  --success: #10a37f;
 }
 
 .dark {
-  --background: #121417;
-  --foreground: #e6e6e3;
-  --card: #1a1d21;
-  --card-foreground: #e6e6e3;
-  --popover: #1a1d21;
-  --popover-foreground: #e6e6e3;
-  --primary: #2dd4bf;
-  --primary-foreground: #0a1f1c;
-  --secondary: #22262b;
-  --secondary-foreground: #e6e6e3;
-  --muted: #1f2327;
-  --muted-foreground: #9a9fa6;
-  --accent: #252a30;
-  --accent-foreground: #e6e6e3;
-  --destructive: #f87171;
-  --border: #2a2e34;
-  --input: #2a2e34;
-  --ring: #2dd4bf;
-  --sidebar: #16191c;
-  --user-bubble: #182c2a;
-  --warning: #fbbf24;
-  --success: #4ade80;
+  --background: #212121;
+  --foreground: #ececec;
+  --card: #282828;
+  --card-foreground: #ececec;
+  --popover: #2f2f2f;
+  --popover-foreground: #ececec;
+  --primary: #ffffff;
+  --primary-foreground: #0d0d0d;
+  --secondary: #2f2f2f;
+  --secondary-foreground: #ececec;
+  --muted: #2a2a2a;
+  --muted-foreground: #9b9b9b;
+  --accent: #2f2f2f;
+  --accent-foreground: #ececec;
+  --destructive: #ef4444;
+  --border: #363636;
+  --input: #363636;
+  --ring: #ececec;
+  --sidebar: #171717;
+  --composer: #2f2f2f;
+  --user-bubble: #2f2f2f;
+  --warning: #f59e0b;
+  --success: #10a37f;
 }
 
 @layer base {
@@ -116,7 +119,7 @@
     cursor: not-allowed;
   }
   ::selection {
-    background: color-mix(in oklab, var(--primary) 25%, transparent);
+    background: color-mix(in oklab, var(--foreground) 16%, transparent);
   }
 }
 
@@ -129,20 +132,20 @@
 /* ---------- 回答正文（Markdown） ---------- */
 .answer {
   font-size: 15.5px;
-  line-height: 1.85;
+  line-height: 1.75;
   color: var(--foreground);
   overflow-wrap: anywhere;
 }
 .answer > * + * {
-  margin-top: 0.9em;
+  margin-top: 0.85em;
 }
 .answer h1,
 .answer h2,
 .answer h3,
 .answer h4 {
   font-weight: 600;
-  line-height: 1.5;
-  margin-top: 1.4em;
+  line-height: 1.45;
+  margin-top: 1.35em;
 }
 .answer h1 { font-size: 1.25em; }
 .answer h2 { font-size: 1.15em; }
@@ -150,17 +153,17 @@
 .answer h4 { font-size: 1.05em; }
 .answer ul,
 .answer ol {
-  padding-left: 1.4em;
+  padding-left: 1.5em;
 }
 .answer ul { list-style: disc; }
 .answer ol { list-style: decimal; }
 .answer li + li { margin-top: 0.35em; }
 .answer li::marker { color: var(--muted-foreground); }
 .answer a {
-  color: var(--primary);
+  color: var(--foreground);
   text-underline-offset: 3px;
   text-decoration: underline;
-  text-decoration-color: color-mix(in oklab, var(--primary) 40%, transparent);
+  text-decoration-color: color-mix(in oklab, var(--foreground) 35%, transparent);
 }
 .answer blockquote {
   border-left: 2px solid var(--border);
@@ -170,16 +173,16 @@
 .answer hr { border-color: var(--border); }
 .answer code {
   font-family: var(--font-mono);
-  font-size: 0.88em;
+  font-size: 0.875em;
   background: var(--muted);
   border-radius: 6px;
-  padding: 0.12em 0.4em;
+  padding: 0.14em 0.42em;
 }
 .answer pre {
-  background: var(--card);
+  background: var(--sidebar);
   border: 1px solid var(--border);
-  border-radius: var(--radius);
-  padding: 0.9em 1em;
+  border-radius: var(--radius-lg);
+  padding: 0.95em 1.1em;
   overflow-x: auto;
   line-height: 1.6;
 }
@@ -191,17 +194,17 @@
 .answer .table-wrap {
   overflow-x: auto;
   border: 1px solid var(--border);
-  border-radius: var(--radius);
+  border-radius: var(--radius-lg);
 }
 .answer table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 0.93em;
+  font-size: 0.92em;
   line-height: 1.6;
 }
 .answer th,
 .answer td {
-  padding: 0.5em 0.8em;
+  padding: 0.55em 0.85em;
   border-bottom: 1px solid var(--border);
   text-align: left;
   vertical-align: top;
@@ -225,12 +228,13 @@
 .stream-caret::after {
   content: "";
   display: inline-block;
-  width: 2px;
-  height: 1.05em;
-  margin-left: 2px;
-  vertical-align: text-bottom;
-  background: var(--primary);
-  animation: caret-blink 1s steps(2, start) infinite;
+  width: 7px;
+  height: 7px;
+  margin-left: 5px;
+  border-radius: 9999px;
+  vertical-align: baseline;
+  background: var(--foreground);
+  animation: caret-blink 1s ease-in-out infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {

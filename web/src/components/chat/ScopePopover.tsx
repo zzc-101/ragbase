@@ -1,5 +1,4 @@
 import { BookMarked } from 'lucide-react'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
@@ -7,6 +6,7 @@ import { ScrollArea } from '@/components/ui/scroll-area'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { useDocuments } from '@/hooks/queries'
 import { displayBookName } from '@/lib/books'
+import { cn } from '@/lib/utils'
 
 interface Props {
   selected: string[]
@@ -20,20 +20,26 @@ export function ScopePopover({ selected, onChange }: Props) {
   const toggle = (name: string, checked: boolean) =>
     onChange(checked ? [...selected, name] : selected.filter((item) => item !== name))
 
+  const active = selected.length > 0
+
   return (
     <Popover>
       <PopoverTrigger asChild>
-        <Button variant="ghost" size="sm" className="text-muted-foreground" aria-label="选择检索范围">
-          <BookMarked />
-          范围
-          {selected.length > 0 && (
-            <Badge className="tabular h-4 min-w-4 px-1 text-[10px]" aria-label={`已选 ${selected.length} 本`}>
-              {selected.length}
-            </Badge>
+        <button
+          type="button"
+          aria-label="选择检索范围"
+          className={cn(
+            'inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition-colors focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none',
+            active
+              ? 'border-foreground/25 bg-accent text-foreground'
+              : 'border-border/80 bg-transparent text-muted-foreground hover:bg-accent/70 hover:text-foreground',
           )}
-        </Button>
+        >
+          <BookMarked className="size-3.5" />
+          <span>{active ? `限定 ${selected.length} 本书` : '全部书目'}</span>
+        </button>
       </PopoverTrigger>
-      <PopoverContent align="start" side="top" className="w-80 gap-3 p-3">
+      <PopoverContent align="start" side="top" className="w-80 gap-3 rounded-2xl p-3">
         <div className="flex items-center justify-between">
           <p className="text-sm font-medium">检索范围</p>
           <Button variant="ghost" size="xs" disabled={!selected.length} onClick={() => onChange([])}>
@@ -57,7 +63,7 @@ export function ScopePopover({ selected, onChange }: Props) {
                   <li key={doc.name}>
                     <label
                       htmlFor={id}
-                      className="flex cursor-pointer items-start gap-2.5 rounded-md px-2 py-2 text-sm transition-colors hover:bg-accent"
+                      className="flex cursor-pointer items-start gap-2.5 rounded-lg px-2 py-2 text-sm transition-colors hover:bg-accent"
                     >
                       <Checkbox
                         id={id}
