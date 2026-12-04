@@ -1,9 +1,10 @@
-import { ChevronDown, ChevronUp, X } from 'lucide-react'
+import { ChevronDown, ChevronUp, Expand, Loader2, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
+import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
-import type { Citation } from '@/lib/api'
+import { getChunkNeighbors, type Citation, type NeighborChunk } from '@/lib/api'
 import { displayBookName } from '@/lib/books'
 import { cn } from '@/lib/utils'
 
@@ -16,12 +17,39 @@ interface Props {
 
 function CitationCard({ citation, selected }: { citation: Citation; selected: boolean }) {
   const [expanded, setExpanded] = useState(false)
+  const [showNeighbors, setShowNeighbors] = useState(false)
+  const [loadingNeighbors, setLoadingNeighbors] = useState(false)
+  const [neighbors, setNeighbors] = useState<NeighborChunk[] | null>(null)
   const ref = useRef<HTMLLIElement>(null)
   const score = citation.scores.rerank_score
 
   useEffect(() => {
     if (selected) ref.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
   }, [selected])
+
+  const toggleNeighbors = async () => {
+    if (showNeighbors) {
+      setShowNeighbors(false)
+      return
+    }
+    if (neighbors !== null) {
+      setShowNeighbors(true)
+      return
+    }
+    setLoadingNeighbors(true)
+    try {
+      const res = await getChunkNeighbors(citation.chunk_id, 1, 1)
+      setNeighbors(res.chunks)
+      setShowNeighbors(true)
+    } catch (error) {
+      toast.error('无法加载前后文', { description: error instanceof Error ? error.message : undefined })
+    } finally {
+      setLoadingNeighbors(false)
+    }
+  }
+
+  const beforeChunks = neighbors?.filter((c) => !c.is_target && neighbors.indexOf(c) < neighbors.findIndex((x) => x.is_target)) ?? []
+  const afterChunks = neighbors?.filter((c) => !c.is_target && neighbors.indexOf(c) > neighbors.findIndex((x) => x.is_target)) ?? []
 
   const long = citation.text.length > 120
   return (
@@ -49,18 +77,54 @@ function CitationCard({ citation, selected }: { citation: Citation; selected: bo
           {citation.page != null && <p className="tabular text-xs text-muted-foreground">第 {citation.page} 页</p>}
         </div>
       </div>
-      <p className={cn('mt-2.5 text-[13px] leading-relaxed whitespace-pre-line text-foreground/85', !expanded && 'line-clamp-4')}>
+
+      {showNeighbors && beforeChunks.length > 0 && (
+        <div className="mt-2.5 space-y-1.5 border-l-2 border-border pl-2.5 text-[12.5px] leading-relaxed whitespace-pre-line text-muted-foreground">
+          <p className="text-[11px] font-medium text-muted-foreground/80">上文</p>
+          {beforeChunks.map((chunk) => (
+            <p key={chunk.chunk_id}>{chunk.text}</p>
+          ))}
+        </div>
+      )}
+
+      <p className={cn('mt-2.5 text-[13px] leading-relaxed whitespace-pre-line text-foreground/85', !expanded && !showNeighbors && 'line-clamp-4')}>
         {citation.text}
       </p>
-      <div className="mt-2 flex items-center justify-between">
-        {long ? (
-          <Button variant="ghost" size="xs" className="-ml-2 text-muted-foreground" onClick={() => setExpanded(!expanded)}>
-            {expanded ? <ChevronUp /> : <ChevronDown />}
-            {expanded ? '收起' : '展开'}
-          </Button>
-        ) : (
-          <span />
-        )}
+
+      {showNeighbors && afterChunks.length > 0 && (
+        <div className="mt-2.5 space-y-1.5 border-l-2 border-border pl-2.5 text-[12.5px] leading-relaxed whitespace-pre-line text-muted-foreground">
+          <p className="text-[11px] font-medium text-muted-foreground/80">下文</p>
+          {afterChunks.map((chunk) => (
+            <p key={chunk.chunk_id}>{chunk.text}</p>
+          ))}
+        </div>
+      )}
+
+      {showNeighbors && beforeChunks.length === 0 && afterChunks.length === 0 && (
+        <p className="mt-2 text-[11px] text-muted-foreground">该片段前后没有更多相邻内容。</p>
+      )}
+
+      <div className="mt-2 flex items-center justify-between gap-2">
+        <div className="flex items-center gap-1">
+          {long && !showNeighbors && (
+            <Button variant="ghost" size="xs" className="-ml-2 text-muted-foreground" onClick={() => setExpanded(!expanded)}>
+              {expanded ? <ChevronUp /> : <ChevronDown />}
+              {expanded ? '收起' : '展开'}
+            </Button>
+          )}
+          {citation.chunk_id && (
+            <Button
+              variant="ghost"
+              size="xs"
+              className={cn('text-muted-foreground', (!long || showNeighbors) && '-ml-2')}
+              disabled={loadingNeighbors}
+              onClick={() => void toggleNeighbors()}
+            >
+              {loadingNeighbors ? <Loader2 className="size-3 animate-spin" /> : <Expand className="size-3" />}
+              {showNeighbors ? '隐藏前后文' : '前后文'}
+            </Button>
+          )}
+        </div>
         {score != null && (
           <span className="tabular text-[11px] text-muted-foreground/80" title="精排得分 P(相关)">
             相关度 {score.toFixed(3)}

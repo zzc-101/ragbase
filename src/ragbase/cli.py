@@ -1,4 +1,4 @@
-"""ragbase 命令行入口：init / models / doctor / serve / ingest / ask / chat / eval / diagnose / questions / migrate-store 子命令。
+"""ragbase 命令行入口：init / models / doctor / serve / mcp / ingest / ask / chat / eval / diagnose / questions / migrate-store 子命令。
 
 - 子命令的重型依赖（torch、chromadb、qdrant-client、ragas 等）都在各自的处理函数里才导入，所以 `ragbase --help` 很快。
 - 数据、索引、.env 等默认位置都在项目主目录下：环境变量 RAG_HOME，未设置则为当前工作目录（见 ragbase.config）。
@@ -85,6 +85,23 @@ def _cmd_doctor(args) -> None:
 
 
 # ---------------------------------------------------------------- serve
+
+def _cmd_mcp(args) -> None:
+    from ragbase.mcp.bridge import run_stdio_bridge
+
+    settings = get_settings()
+    if args.url:
+        url = args.url
+    else:
+        host = "127.0.0.1" if settings.host in ("0.0.0.0", "::", "") else settings.host
+        url = f"http://{host}:{settings.port}/mcp"
+    api_key = args.api_key
+    if api_key is None and settings.api_key is not None:
+        api_key = settings.api_key.get_secret_value()
+    code = run_stdio_bridge(url=url, api_key=api_key, timeout=args.timeout)
+    if code:
+        raise SystemExit(code)
+
 
 def _ensure_models_for_serve(settings, download: bool) -> None:
     """启动服务前确认本地模型已缓存：缺失时给出明确提示后退出，而不是在加载模型时抛出一长串 traceback。
@@ -755,6 +772,33 @@ def build_parser() -> argparse.ArgumentParser:
     migrate.add_argument("--force", action="store_true", help="目标库非空时先清空它再复制")
     migrate.add_argument("--batch-size", type=int, default=500, help="每批复制的片段数（默认 500）")
     migrate.set_defaults(func=_cmd_migrate_store)
+
+    mcp_cmd = sub.add_parser(
+        "mcp",
+        help="启动 MCP stdio 桥接（转发到运行中的 ragbase serve /mcp 端点）",
+        description=(
+            "面向支持 stdio MCP 的本地客户端（如 Claude Desktop / Cursor / Windsurf）："
+            "从 stdin 读取 JSON-RPC 2.0 消息并转发到正在运行的 ragbase serve（默认 http://127.0.0.1:8000/mcp），"
+            "复用服务进程内的本地模型与 BM25 快照，不额外占用显存。"
+        ),
+    )
+    mcp_cmd.add_argument(
+        "--url",
+        default=None,
+        help="目标 MCP HTTP 端点（默认按 RAG_HOST / RAG_PORT 拼出 http://127.0.0.1:8000/mcp）",
+    )
+    mcp_cmd.add_argument(
+        "--api-key",
+        default=None,
+        help="访问密钥（默认读取 .env 里的 RAG_API_KEY）",
+    )
+    mcp_cmd.add_argument(
+        "--timeout",
+        type=float,
+        default=60.0,
+        help="单次 MCP 请求超时秒数（默认 60）",
+    )
+    mcp_cmd.set_defaults(func=_cmd_mcp)
     return parser
 
 

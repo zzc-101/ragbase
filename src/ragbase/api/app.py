@@ -26,6 +26,7 @@ Authorization: Bearer <key>（或 X-API-Key）；默认拒绝 + 显式公开白�
 Web 界面：web/ 目录是前端工程，pnpm build 后产物在 web/dist（RAG_WEB_DIST 可改），本服务在同一端口托管它：
 /assets/* 是静态资源，/、/library、/diagnose、/c/{session_id} 返回 index.html（前端路由）；API 路由不受影响。
 """
+import asyncio
 import inspect
 import json
 import logging
@@ -38,7 +39,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import uvicorn
-from fastapi import FastAPI, File, HTTPException, Path as PathParam, Request, UploadFile
+from fastapi import FastAPI, File, HTTPException, Path as PathParam, Query, Request, Response, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
@@ -68,6 +69,7 @@ from ragbase.api.schemas import (
     LivenessResponse,
     JobResponse,
     ModelInfo,
+    NeighborsResponse,
     QuestionCreate,
     QuestionDeleteResponse,
     QuestionImportRequest,
@@ -87,6 +89,7 @@ from ragbase.api.schemas import (
     UploadResponse,
     to_chunk,
     to_citation,
+    to_neighbor_chunk,
 )
 from ragbase.agent.service import ChatService, build_chat_service, delete_session_offline, read_session_history
 from ragbase.agent.store import ChatStore
@@ -102,6 +105,7 @@ from ragbase.ingest.jobs import BusyLock, IngestJobManager, JobRunningError, pro
 from ragbase.ingest.service import delete_document, run_ingest
 from ragbase.logging_setup import request_id_var, setup_logging
 from ragbase.ingest.common import collection_count
+from ragbase.mcp.server import MCPServer, PARSE_ERROR
 from ragbase.retrieval.pipeline import GenerationError, RAGPipeline, ask, build_pipeline, retrieve_and_rerank, should_refuse
 
 logger = logging.getLogger(__name__)
@@ -832,6 +836,51 @@ def create_app(pipeline_factory=None, settings: Settings | None = None, ingest_f
         if not request.app.state.report_store.delete(report_id):
             raise HTTPException(status_code=404, detail=f"没有这份报告：{report_id}")
         return ReportDeleteResponse(deleted=True)
+
+    @app.get("/chunks/{chunk_id}/neighbors", response_model=NeighborsResponse, responses=error_models)
+    def get_chunk_neighbors(
+        chunk_id: str,
+        request: Request,
+        before: int = Query(1, ge=0, le=5, description="向前读取的相邻片段数（0~5）"),
+        after: int = Query(1, ge=0, le=5, description="向后读取的相邻片段数（0~5）"),
+    ):
+        """按文档顺序返回指定片段及其前后相邻片段（用于展开被切分截断的上下文）。"""
+        pipeline = _get_pipeline(request)
+        get_neighbors = getattr(pipeline.retriever, "get_neighbor_chunks", None)
+        if get_neighbors is None:
+            raise HTTPException(status_code=501, detail="当前检索器不支持读取邻接片段")
+        try:
+            docs = get_neighbors(chunk_id, before=before, after=after)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=f"未找到片段：{chunk_id}") from exc
+        chunks = [to_neighbor_chunk(doc) for doc in docs]
+        source = chunks[0].source if chunks else "?"
+        return NeighborsResponse(target_chunk_id=chunk_id, source=source, chunks=chunks)
+
+    mcp_server = MCPServer(lambda: app.state.pipeline, settings)
+
+    @app.post("/mcp", include_in_schema=True)
+    async def mcp_endpoint(request: Request):
+        """MCP Streamable HTTP（JSON-RPC 2.0）端点：暴露 search_knowledge、get_neighbor_chunks、list_documents、文档目录资源与提示词模板。"""
+        try:
+            payload = await request.json()
+        except Exception:
+            return JSONResponse(
+                status_code=400,
+                content={"jsonrpc": "2.0", "id": None, "error": {"code": PARSE_ERROR, "message": "无效的 JSON 请求体"}},
+            )
+        result = await asyncio.to_thread(mcp_server.handle_payload, payload)
+        if result is None:
+            return Response(status_code=202)
+        return JSONResponse(status_code=200, content=result)
+
+    @app.get("/mcp", include_in_schema=False)
+    def mcp_get_not_allowed():
+        return Response(status_code=405, headers={"Allow": "POST, DELETE"})
+
+    @app.delete("/mcp", include_in_schema=False)
+    def mcp_delete_session():
+        return Response(status_code=204)
 
     _mount_web(app, settings.web_dist)
     return app

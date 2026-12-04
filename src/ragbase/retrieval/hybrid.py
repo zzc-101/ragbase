@@ -166,6 +166,19 @@ class _Snapshot:
     sources: dict[str, tuple[str, ...]]  # 书名（source 的 basename）-> 元数据里 source 的原始取值（旧索引是绝对路径）
     positions: dict[str, np.ndarray]  # source 原始取值 -> 其片段在 ids 里的下标
     catalog: tuple[dict, ...]  # 每本书的统计：name / chunk_count / heading_chunks / has_headings
+    doc_chunks: dict[str, tuple[str, ...]]  # 文档分组键（fid 或 source）-> 按 chunk_index 升序排列的 chunk_id
+    chunk_pos: dict[str, tuple[str, int]]  # chunk_id -> (文档分组键, 在 doc_chunks 中的下标)
+    doc_toc: dict[str, tuple[str, ...]]  # 书名（basename）-> 按文档顺序去重的章节路径（heading_path）
+
+
+def _chunk_sort_key(doc_id: str, metadata: dict) -> tuple[int, int, str]:
+    """同一文档内片段排序键：优先按 chunk_index 升序，缺失时回退到页码与 ID。"""
+    raw_idx = metadata.get("chunk_index")
+    if isinstance(raw_idx, int) and not isinstance(raw_idx, bool):
+        return (0, raw_idx, doc_id)
+    raw_page = metadata.get("page")
+    page = raw_page if isinstance(raw_page, int) and not isinstance(raw_page, bool) else 0
+    return (1, page, doc_id)
 
 
 def _build_snapshot(store: VectorStore, with_bm25: bool, cache_dir: Path | None) -> _Snapshot:
@@ -184,17 +197,36 @@ def _build_snapshot(store: VectorStore, with_bm25: bool, cache_dir: Path | None)
     source_values: dict[str, dict[str, None]] = {}
     positions: dict[str, list[int]] = {}
     stats: dict[str, dict] = {}
-    for position, metadata in enumerate(metadatas):
+    grouped_chunks: dict[str, list[tuple[tuple[int, int, str], str, str, str | None]]] = {}
+    for position, (doc_id, metadata) in enumerate(zip(ids, metadatas)):
         source = metadata.get("source")
-        if not isinstance(source, str) or not source:
-            continue
-        name = os.path.basename(source)
-        source_values.setdefault(name, {})[source] = None
-        positions.setdefault(source, []).append(position)
-        entry = stats.setdefault(name, {"name": name, "chunk_count": 0, "heading_chunks": 0})
-        entry["chunk_count"] += 1
-        if metadata.get("heading_path"):
-            entry["heading_chunks"] += 1
+        name = ""
+        if isinstance(source, str) and source:
+            name = os.path.basename(source)
+            source_values.setdefault(name, {})[source] = None
+            positions.setdefault(source, []).append(position)
+            entry = stats.setdefault(name, {"name": name, "chunk_count": 0, "heading_chunks": 0})
+            entry["chunk_count"] += 1
+            if metadata.get("heading_path"):
+                entry["heading_chunks"] += 1
+        group_key = str(metadata.get("fid") or source or "")
+        if group_key:
+            heading = metadata.get("heading_path")
+            grouped_chunks.setdefault(group_key, []).append(
+                (_chunk_sort_key(doc_id, metadata), doc_id, name, heading if isinstance(heading, str) and heading else None)
+            )
+    doc_chunks: dict[str, tuple[str, ...]] = {}
+    chunk_pos: dict[str, tuple[str, int]] = {}
+    toc_by_name: dict[str, dict[str, None]] = {}
+    for group_key, items in grouped_chunks.items():
+        items.sort(key=lambda item: item[0])
+        ordered_ids = tuple(item[1] for item in items)
+        doc_chunks[group_key] = ordered_ids
+        for idx, (_, doc_id, name, heading) in enumerate(items):
+            chunk_pos[doc_id] = (group_key, idx)
+            if name and heading:
+                toc_by_name.setdefault(name, {})[heading] = None
+    doc_toc = {name: tuple(headings) for name, headings in toc_by_name.items()}
     catalog = tuple(
         {**entry, "has_headings": entry["heading_chunks"] > 0}
         for _, entry in sorted(stats.items())
@@ -225,6 +257,9 @@ def _build_snapshot(store: VectorStore, with_bm25: bool, cache_dir: Path | None)
         sources={name: tuple(values) for name, values in source_values.items()},
         positions={source: np.asarray(indexes, dtype=np.int64) for source, indexes in positions.items()},
         catalog=catalog,
+        doc_chunks=doc_chunks,
+        chunk_pos=chunk_pos,
+        doc_toc=doc_toc,
     )
 
 
@@ -311,6 +346,43 @@ class HybridRetriever:
     def catalog(self) -> list[dict]:
         """索引中的书：[{name, chunk_count, heading_chunks, has_headings}]，按书名排序。"""
         return [dict(entry) for entry in self._catalog_snapshot().catalog]
+
+    def document_toc(self, name: str) -> list[str]:
+        """返回指定书名（basename）按文档顺序去重的章节路径列表；未知书名抛 UnknownSourceError。"""
+        snapshot = self._catalog_snapshot()
+        if name not in snapshot.sources:
+            raise UnknownSourceError([name], sorted(snapshot.sources))
+        return list(snapshot.doc_toc.get(name, ()))
+
+    def get_neighbor_chunks(self, chunk_id: str, before: int = 1, after: int = 1) -> list[Document]:
+        """按文档顺序返回指定片段及其前后相邻片段（同文档内，含目标片段本身）。
+
+        before / after 为向前 / 向后各取多少个相邻片段（>= 0）；目标片段的 metadata 额外带 is_target=True。
+        片段不存在时抛 KeyError。
+        """
+        if before < 0 or after < 0:
+            raise ValueError("before 与 after 不能为负数")
+        snapshot = self._catalog_snapshot()
+        if chunk_id not in snapshot.corpus:
+            raise KeyError(f"未知的片段 ID：{chunk_id}")
+        pos_info = snapshot.chunk_pos.get(chunk_id)
+        if pos_info is None:
+            text, metadata = snapshot.corpus[chunk_id]
+            return [Document(page_content=text, metadata={**metadata, "chunk_id": chunk_id, "is_target": True})]
+        group_key, idx = pos_info
+        ordered_ids = snapshot.doc_chunks[group_key]
+        start = max(0, idx - before)
+        end = min(len(ordered_ids), idx + after + 1)
+        result = []
+        for neighbor_id in ordered_ids[start:end]:
+            text, metadata = snapshot.corpus[neighbor_id]
+            result.append(
+                Document(
+                    page_content=text,
+                    metadata={**metadata, "chunk_id": neighbor_id, "is_target": neighbor_id == chunk_id},
+                )
+            )
+        return result
 
     def resolve_sources(self, names: list[str]) -> list[str]:
         """书名（basename）-> 元数据里 source 的原始取值（旧索引是绝对路径，所以不能自己拼）。"""

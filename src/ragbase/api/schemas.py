@@ -316,6 +316,22 @@ class ReportDeleteResponse(BaseModel):
     deleted: bool
 
 
+class NeighborChunk(BaseModel):
+    chunk_id: str
+    chunk_index: int | None = Field(None, description="片段在文档内的序号（0 起）")
+    text: str
+    source: str = Field(description="来源文件名（不含目录）")
+    page: int | None = Field(None, description="页码（1 起，仅 PDF 有）")
+    heading_path: str | None = Field(None, description="章节路径（PDF 书签）；旧索引 / 无书签为 null")
+    is_target: bool = Field(False, description="是否为请求的目标中心片段")
+
+
+class NeighborsResponse(BaseModel):
+    target_chunk_id: str
+    source: str = Field(description="来源文件名（不含目录）")
+    chunks: list[NeighborChunk] = Field(description="按文档原始顺序排列的片段列表（含目标片段及其前后文）")
+
+
 class ErrorResponse(BaseModel):
     error: str
     detail: str
@@ -346,3 +362,18 @@ def to_chunk(rank: int, doc: Document) -> Chunk:
 
 def to_citation(n: int, doc: Document) -> Citation:
     return Citation(n=n, **_chunk_fields(doc))
+
+
+def to_neighbor_chunk(doc: Document) -> NeighborChunk:
+    metadata = doc.metadata
+    page = metadata.get("page")
+    raw_idx = metadata.get("chunk_index")
+    return NeighborChunk(
+        chunk_id=str(metadata.get("chunk_id", "")),
+        chunk_index=raw_idx if isinstance(raw_idx, int) and not isinstance(raw_idx, bool) else None,
+        text=doc.page_content,
+        source=os.path.basename(metadata.get("source", "?")),
+        page=page + 1 if isinstance(page, int) else None,
+        heading_path=metadata.get("heading_path") or None,
+        is_target=bool(metadata.get("is_target", False)),
+    )

@@ -261,6 +261,22 @@ export interface Report {
   concurrent_chat_requests: number
 }
 
+export interface NeighborChunk {
+  chunk_id: string
+  chunk_index: number | null
+  text: string
+  source: string
+  page: number | null
+  heading_path: string | null
+  is_target: boolean
+}
+
+export interface NeighborsResponse {
+  target_chunk_id: string
+  source: string
+  chunks: NeighborChunk[]
+}
+
 // ---------------------------------------------------------------- 错误
 /** 统一错误：HTTP 错误带后端的 {error, detail}；网络失败 status 为 0、code 为 "network"。 */
 export class ApiError extends Error {
@@ -447,3 +463,7 @@ export const listReports = () => request<{ items: ReportSummary[] }>('/diagnose/
 export const getReport = (id: number) => request<Report>(`/diagnose/reports/${id}`)
 
 export const deleteReport = (id: number) => request<{ deleted: boolean }>(`/diagnose/reports/${id}`, jsonInit('DELETE'))
+
+// ---- 邻接片段
+export const getChunkNeighbors = (chunkId: string, before = 1, after = 1) =>
+  request<NeighborsResponse>(`/chunks/${encodeURIComponent(chunkId)}/neighbors?before=${before}&after=${after}`)

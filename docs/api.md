@@ -403,6 +403,13 @@ curl -s -X POST http://127.0.0.1:8000/search -H 'Content-Type: application/json'
 
 过滤后没有命中则判定拒答。
 
+## 邻接片段与 MCP
+
+| 接口 | 说明 |
+| --- | --- |
+| `GET /chunks/{chunk_id}/neighbors` | 读取目标片段及其前后相邻片段（查询参数 `before`、`after`，范围 `0~5`，默认各 `1`）；返回按文档顺序排列的片段列表（含 `is_target` 标记）。片段不存在返回 404，索引未就绪返回 503 |
+| `POST /mcp` | MCP Streamable HTTP（JSON-RPC 2.0）端点，暴露 `search_knowledge`、`get_neighbor_chunks`、`list_documents` 工具、文档目录资源与提示词模板；通知请求返回 202。详见 [docs/mcp.md](mcp.md) |
+
 ## 前端路由与静态资源
 
 `web/dist`（或随包的前端副本）存在时，API 服务在同一端口提供：`/assets/*`（带内容哈希，长缓存）和前端路由 `/`、`/library`、`/diagnose`、`/c/{session_id}`（返回 `index.html`）。这些路径不会遮住 `GET /documents`、`/chat/sessions`、`/health` 等 JSON 接口；`/diagnose` 只有 `GET` 是页面，`POST /diagnose` 仍是体检接口。目录是否存在在请求时检查，服务运行中重新构建前端立即生效；未构建时 `GET /` 返回提示“前端未构建”。
