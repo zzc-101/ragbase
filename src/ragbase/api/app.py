@@ -64,6 +64,8 @@ from ragbase.api.schemas import (
     DeleteResponse,
     DiagnoseJobResponse,
     DiagnoseRequest,
+    DocumentChunkItem,
+    DocumentChunksResponse,
     DocumentInfo,
     DocumentsResponse,
     ErrorResponse,
@@ -131,6 +133,7 @@ from ragbase.kbs import (
 from ragbase.logging_setup import request_id_var, setup_logging
 from ragbase.ingest.common import collection_count
 from ragbase.mcp.server import MCPServer, PARSE_ERROR
+from ragbase.retrieval.hybrid import UnknownSourceError
 from ragbase.retrieval.pipeline import GenerationError, RAGPipeline, ask, build_pipeline, retrieve_and_rerank, should_refuse
 
 logger = logging.getLogger(__name__)
@@ -1005,6 +1008,54 @@ def create_app(pipeline_factory=None, settings: Settings | None = None, ingest_f
             return DocumentsResponse(documents=[])
         pipeline = _kb_pipeline(request, target_kb)
         return DocumentsResponse(documents=[DocumentInfo(**entry) for entry in pipeline.retriever.catalog()])
+
+    @app.get("/documents/{name}/chunks", response_model=DocumentChunksResponse, responses=error_models)
+    def list_document_chunks(
+        name: str,
+        request: Request,
+        kb: str | None = Query(None, description="可选，知识库 ID"),
+        q: str | None = Query(None, max_length=200, description="可选，按正文或章节关键字筛选"),
+        heading: str | None = Query(None, max_length=300, description="可选，按章节路径筛选"),
+        page: int | None = Query(None, ge=1, description="可选，按页码筛选（1 起）"),
+        offset: int = Query(0, ge=0, description="分页偏移量"),
+        limit: int = Query(20, ge=1, le=100, description="每页条数（1~100）"),
+    ):
+        """按文档原始顺序分页浏览某份已入库文档的全部切片，用于排查解析与切分质量。"""
+        target_kb = _resolve_kb(request, kb)
+        pipeline = _kb_pipeline(request, target_kb)
+        lister = getattr(pipeline.retriever, "list_document_chunks", None)
+        if lister is None:
+            raise HTTPException(status_code=501, detail="当前检索器不支持浏览文档片段")
+        try:
+            docs, total, filtered_total, toc = lister(
+                name, q=q, heading=heading, page=page, offset=offset, limit=limit
+            )
+        except UnknownSourceError as exc:
+            raise HTTPException(status_code=404, detail=f"索引中没有这个文档：{name}") from exc
+        items = []
+        for doc in docs:
+            meta = doc.metadata or {}
+            raw_page = meta.get("page")
+            raw_idx = meta.get("chunk_index")
+            items.append(
+                DocumentChunkItem(
+                    chunk_id=str(meta.get("chunk_id") or ""),
+                    chunk_index=raw_idx if isinstance(raw_idx, int) and not isinstance(raw_idx, bool) else None,
+                    text=doc.page_content,
+                    length=len(doc.page_content),
+                    page=raw_page + 1 if isinstance(raw_page, int) and not isinstance(raw_page, bool) else None,
+                    heading_path=meta.get("heading_path") or None,
+                )
+            )
+        return DocumentChunksResponse(
+            name=name,
+            total=total,
+            filtered_total=filtered_total,
+            offset=offset,
+            limit=limit,
+            toc=toc,
+            chunks=items,
+        )
 
     @app.post("/documents", status_code=202, response_model=UploadResponse, responses=error_models)
     def upload_document(

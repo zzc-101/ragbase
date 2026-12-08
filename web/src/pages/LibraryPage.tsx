@@ -1,9 +1,11 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Loader2, RefreshCw } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
+import { useSearchParams } from 'react-router'
 import { toast } from 'sonner'
 import { KBManageHeader } from '@/components/kb/KBManageHeader'
 import { BookCard } from '@/components/library/BookCard'
+import { DocumentChunkBrowser } from '@/components/library/DocumentChunkBrowser'
 import { JobCard } from '@/components/library/JobCard'
 import { UploadDropzone } from '@/components/library/UploadDropzone'
 import {
@@ -27,10 +29,20 @@ import { displayBookName } from '@/lib/books'
 export function LibraryPage() {
   const queryClient = useQueryClient()
   const { kbId } = useKB()
+  const [searchParams, setSearchParams] = useSearchParams()
+  const selectedDoc = searchParams.get('doc')
   const documents = useDocuments()
   const ingest = useIngestJob()
   const [pendingDelete, setPendingDelete] = useState<DocumentInfo | null>(null)
   const [confirmRescan, setConfirmRescan] = useState(false)
+
+  // 切换知识库时退出上一个库的文档片段浏览
+  useEffect(() => {
+    if (selectedDoc) {
+      setSearchParams({}, { replace: true })
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [kbId])
 
   const remove = useMutation({
     mutationFn: (name: string) => deleteDocument(name, kbId),
@@ -71,74 +83,80 @@ export function LibraryPage() {
         }
       />
 
-      <ScrollArea className="min-h-0 flex-1">
-        <div className="mx-auto w-full max-w-4xl space-y-6 px-4 pt-6 pb-10 sm:px-6">
-          <div className="space-y-1">
-            <h2 className="text-2xl font-semibold tracking-tight">文档管理</h2>
-            <p className="tabular text-sm text-muted-foreground">
-              {docs ? (
-                <>
-                  共 <span className="font-medium text-foreground">{docs.length}</span> 份文档，
-                  <span className="font-medium text-foreground">{totalChunks.toLocaleString()}</span> 个索引片段
-                </>
-              ) : documents.isError ? (
-                '无法加载书目'
-              ) : (
-                '加载中…'
-              )}
-            </p>
-          </div>
-
-          <UploadDropzone
-            disabled={ingest.busy}
-            uploading={ingest.upload.isPending}
-            progress={ingest.uploadProgress}
-            onFile={(file) => ingest.upload.mutate(file)}
-          />
-
-          {ingest.job && <JobCard job={ingest.job} onDismiss={ingest.dismiss} />}
-
-          {documents.isLoading && (
-            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3" aria-hidden>
-              {[0, 1, 2].map((i) => (
-                <div key={i} className="h-32 animate-pulse rounded-2xl bg-muted" />
-              ))}
+      {selectedDoc ? (
+        <DocumentChunkBrowser name={selectedDoc} onBack={() => setSearchParams({})} />
+      ) : (
+        <ScrollArea className="min-h-0 flex-1">
+          <div className="mx-auto w-full max-w-4xl space-y-6 px-4 pt-6 pb-10 sm:px-6">
+            <div className="space-y-1">
+              <h2 className="text-2xl font-semibold tracking-tight">文档管理</h2>
+              <p className="tabular text-sm text-muted-foreground">
+                {docs ? (
+                  <>
+                    共 <span className="font-medium text-foreground">{docs.length}</span> 份文档，
+                    <span className="font-medium text-foreground">{totalChunks.toLocaleString()}</span> 个索引片段
+                    {docs.length > 0 && <span className="ml-2 text-xs">· 点击任意文档卡片可浏览切片</span>}
+                  </>
+                ) : documents.isError ? (
+                  '无法加载书目'
+                ) : (
+                  '加载中…'
+                )}
+              </p>
             </div>
-          )}
-          {documents.isError && (
-            <div className="rounded-2xl border border-dashed px-6 py-10 text-center text-sm text-muted-foreground">
-              {documents.error instanceof ApiError && documents.error.status === 503
-                ? '索引不存在或为空：请先运行 ragbase ingest 建立索引，再重启服务。'
-                : documents.error instanceof Error
-                  ? documents.error.message
-                  : '加载失败'}
-              <div className="mt-3">
-                <Button variant="outline" size="sm" onClick={() => void documents.refetch()}>
-                  重试
-                </Button>
+
+            <UploadDropzone
+              disabled={ingest.busy}
+              uploading={ingest.upload.isPending}
+              progress={ingest.uploadProgress}
+              onFile={(file) => ingest.upload.mutate(file)}
+            />
+
+            {ingest.job && <JobCard job={ingest.job} onDismiss={ingest.dismiss} />}
+
+            {documents.isLoading && (
+              <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3" aria-hidden>
+                {[0, 1, 2].map((i) => (
+                  <div key={i} className="h-32 animate-pulse rounded-2xl bg-muted" />
+                ))}
               </div>
-            </div>
-          )}
-          {docs && docs.length === 0 && (
-            <div className="rounded-2xl border border-dashed px-6 py-10 text-center text-sm text-muted-foreground">
-              还没有文档。上传一份 PDF / Word / Markdown，或把文件放进数据目录后点击“重新扫描”。
-            </div>
-          )}
-          {docs && docs.length > 0 && (
-            <ul className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-              {docs.map((doc) => (
-                <li key={doc.name}>
-                  <BookCard
-                    doc={doc}
-                    deleting={remove.isPending && remove.variables === doc.name}
-                    onDelete={() => setPendingDelete(doc)}
-                  />
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
-      </ScrollArea>
+            )}
+            {documents.isError && (
+              <div className="rounded-2xl border border-dashed px-6 py-10 text-center text-sm text-muted-foreground">
+                {documents.error instanceof ApiError && documents.error.status === 503
+                  ? '索引不存在或为空：请先运行 ragbase ingest 建立索引，再重启服务。'
+                  : documents.error instanceof Error
+                    ? documents.error.message
+                    : '加载失败'}
+                <div className="mt-3">
+                  <Button variant="outline" size="sm" onClick={() => void documents.refetch()}>
+                    重试
+                  </Button>
+                </div>
+              </div>
+            )}
+            {docs && docs.length === 0 && (
+              <div className="rounded-2xl border border-dashed px-6 py-10 text-center text-sm text-muted-foreground">
+                还没有文档。上传一份 PDF / Word / Markdown，或把文件放进数据目录后点击“重新扫描”。
+              </div>
+            )}
+            {docs && docs.length > 0 && (
+              <ul className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                {docs.map((doc) => (
+                  <li key={doc.name}>
+                    <BookCard
+                      doc={doc}
+                      deleting={remove.isPending && remove.variables === doc.name}
+                      onInspect={() => setSearchParams({ doc: doc.name })}
+                      onDelete={() => setPendingDelete(doc)}
+                    />
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </ScrollArea>
+      )}
 
       <AlertDialog open={confirmRescan} onOpenChange={setConfirmRescan}>
         <AlertDialogContent>

@@ -167,6 +167,7 @@ class _Snapshot:
     positions: dict[str, np.ndarray]  # source 原始取值 -> 其片段在 ids 里的下标
     catalog: tuple[dict, ...]  # 每本书的统计：name / chunk_count / heading_chunks / has_headings
     doc_chunks: dict[str, tuple[str, ...]]  # 文档分组键（fid 或 source）-> 按 chunk_index 升序排列的 chunk_id
+    name_chunks: dict[str, tuple[str, ...]]  # 书名（basename）-> 按 chunk_index 升序排列的 chunk_id
     chunk_pos: dict[str, tuple[str, int]]  # chunk_id -> (文档分组键, 在 doc_chunks 中的下标)
     doc_toc: dict[str, tuple[str, ...]]  # 书名（basename）-> 按文档顺序去重的章节路径（heading_path）
 
@@ -216,16 +217,23 @@ def _build_snapshot(store: VectorStore, with_bm25: bool, cache_dir: Path | None)
                 (_chunk_sort_key(doc_id, metadata), doc_id, name, heading if isinstance(heading, str) and heading else None)
             )
     doc_chunks: dict[str, tuple[str, ...]] = {}
+    name_grouped: dict[str, list[tuple[tuple[int, int, str], str]]] = {}
     chunk_pos: dict[str, tuple[str, int]] = {}
     toc_by_name: dict[str, dict[str, None]] = {}
     for group_key, items in grouped_chunks.items():
         items.sort(key=lambda item: item[0])
         ordered_ids = tuple(item[1] for item in items)
         doc_chunks[group_key] = ordered_ids
-        for idx, (_, doc_id, name, heading) in enumerate(items):
+        for idx, (sort_key, doc_id, name, heading) in enumerate(items):
             chunk_pos[doc_id] = (group_key, idx)
-            if name and heading:
-                toc_by_name.setdefault(name, {})[heading] = None
+            if name:
+                name_grouped.setdefault(name, []).append((sort_key, doc_id))
+                if heading:
+                    toc_by_name.setdefault(name, {})[heading] = None
+    name_chunks: dict[str, tuple[str, ...]] = {}
+    for name, items in name_grouped.items():
+        items.sort(key=lambda item: item[0])
+        name_chunks[name] = tuple(item[1] for item in items)
     doc_toc = {name: tuple(headings) for name, headings in toc_by_name.items()}
     catalog = tuple(
         {**entry, "has_headings": entry["heading_chunks"] > 0}
@@ -258,6 +266,7 @@ def _build_snapshot(store: VectorStore, with_bm25: bool, cache_dir: Path | None)
         positions={source: np.asarray(indexes, dtype=np.int64) for source, indexes in positions.items()},
         catalog=catalog,
         doc_chunks=doc_chunks,
+        name_chunks=name_chunks,
         chunk_pos=chunk_pos,
         doc_toc=doc_toc,
     )
@@ -353,6 +362,54 @@ class HybridRetriever:
         if name not in snapshot.sources:
             raise UnknownSourceError([name], sorted(snapshot.sources))
         return list(snapshot.doc_toc.get(name, ()))
+
+    def list_document_chunks(
+        self,
+        name: str,
+        *,
+        q: str | None = None,
+        heading: str | None = None,
+        page: int | None = None,
+        offset: int = 0,
+        limit: int = 20,
+    ) -> tuple[list[Document], int, int, list[str]]:
+        """按文档顺序分页浏览指定文档的索引片段，支持按关键词、章节路径和页码（1 起）筛选。
+
+        返回 (当前页片段列表, 文档总片段数, 筛选后总数, 文档章节目录)；未知书名抛 UnknownSourceError。
+        """
+        snapshot = self._catalog_snapshot()
+        if name not in snapshot.sources:
+            raise UnknownSourceError([name], sorted(snapshot.sources))
+        all_ids = snapshot.name_chunks.get(name, ())
+        toc = list(snapshot.doc_toc.get(name, ()))
+        q_norm = (q or "").strip().lower()
+        heading_norm = (heading or "").strip()
+        target_page = page - 1 if isinstance(page, int) else None
+
+        matched_ids: list[str] = []
+        for cid in all_ids:
+            text, meta = snapshot.corpus[cid]
+            if target_page is not None and meta.get("page") != target_page:
+                continue
+            if heading_norm:
+                hp = meta.get("heading_path") or ""
+                if hp != heading_norm and not hp.startswith(heading_norm + " > "):
+                    continue
+            if q_norm:
+                hp_lower = (meta.get("heading_path") or "").lower()
+                if q_norm not in text.lower() and q_norm not in hp_lower:
+                    continue
+            matched_ids.append(cid)
+
+        sliced = matched_ids[offset : offset + limit]
+        docs = [
+            Document(
+                page_content=snapshot.corpus[cid][0],
+                metadata={**snapshot.corpus[cid][1], "chunk_id": cid},
+            )
+            for cid in sliced
+        ]
+        return docs, len(all_ids), len(matched_ids), toc
 
     def get_neighbor_chunks(self, chunk_id: str, before: int = 1, after: int = 1) -> list[Document]:
         """按文档顺序返回指定片段及其前后相邻片段（同文档内，含目标片段本身）。

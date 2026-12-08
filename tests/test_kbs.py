@@ -438,6 +438,42 @@ def test_kb_retrieval_params_and_custom_prompt():
                 sr3 = client.post("/search?kb=policy", json={"query": "规章条款"})
                 assert sr3.status_code == 200 and sr3.json()["refused"] is False
 
+                # 文档片段浏览器 API：分页、关键词搜索、章节筛选、404 未知书名
+                md_doc = (
+                    "# 架构总览\n\n"
+                    "## 1.1 缓存策略\n\n"
+                    "| 策略 | 适用场景 |\n| --- | --- |\n| Cache-Aside | 读多写少 |\n| Write-Through | 强一致写入 |\n\n"
+                    "## 1.2 限流算法\n\n"
+                    "令牌桶允许突发流量，漏桶平滑输出速率。\n"
+                )
+                up_md = client.post(
+                    "/documents?kb=policy",
+                    files={"file": ("arch.md", md_doc.encode("utf-8"), "text/markdown")},
+                )
+                assert up_md.status_code == 202, up_md.text
+                assert _wait_job(client, up_md.json()["job_id"])["status"] == "succeeded"
+
+                br = client.get("/documents/arch.md/chunks?kb=policy&limit=10")
+                assert br.status_code == 200, br.text
+                bdata = br.json()
+                assert bdata["name"] == "arch.md"
+                assert bdata["total"] >= 2 and bdata["filtered_total"] == bdata["total"]
+                assert "架构总览 > 1.1 缓存策略" in bdata["toc"]
+                assert "架构总览 > 1.2 限流算法" in bdata["toc"]
+
+                # 按关键词筛选
+                br_q = client.get("/documents/arch.md/chunks?kb=policy&q=令牌桶")
+                assert br_q.status_code == 200 and br_q.json()["filtered_total"] == 1
+                assert "令牌桶" in br_q.json()["chunks"][0]["text"]
+
+                # 按章节筛选
+                br_h = client.get("/documents/arch.md/chunks", params={"kb": "policy", "heading": "架构总览 > 1.1 缓存策略"})
+                assert br_h.status_code == 200 and br_h.json()["filtered_total"] >= 1
+                assert all(c["heading_path"] == "架构总览 > 1.1 缓存策略" for c in br_h.json()["chunks"])
+
+                # 未知文档 -> 404
+                assert client.get("/documents/not-exists.md/chunks?kb=policy").status_code == 404
+
                 # chat 已被 invalidate，再次 get_chat 恢复默认模板
                 app.state.registry.get_chat(app.state.kb_store.require("policy"))
                 assert "你是知识库「合规制度库」的问答助手" in seen_prompts[-1]

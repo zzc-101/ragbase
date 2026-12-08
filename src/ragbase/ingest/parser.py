@@ -90,8 +90,86 @@ def _pdf_metadata(doc, path: Path) -> dict:
     return metadata
 
 
+def _table_to_markdown(rows: list[list[str | None]]) -> str:
+    """将 PyMuPDF 提取的二维表格单元格转为紧凑 Markdown 表格；有效行列不足返回空串。"""
+    if not rows or len(rows) < 2:
+        return ""
+    cleaned_rows: list[list[str]] = []
+    for row in rows:
+        cells = [
+            " ".join((cell or "").replace("|", "\\|").split())
+            for cell in row
+        ]
+        if any(cells):
+            cleaned_rows.append(cells)
+    if len(cleaned_rows) < 2:
+        return ""
+    col_count = max(len(r) for r in cleaned_rows)
+    if col_count < 2:
+        return ""
+    padded = [r + [""] * (col_count - len(r)) for r in cleaned_rows]
+    header = "| " + " | ".join(padded[0]) + " |"
+    separator = "| " + " | ".join("---" for _ in range(col_count)) + " |"
+    body = ["| " + " | ".join(r) + " |" for r in padded[1:]]
+    return "\n".join([header, separator, *body])
+
+
+def _rect_overlaps_any(bbox: tuple[float, float, float, float], regions: list[tuple[float, float, float, float]]) -> bool:
+    """判断文本块是否主要落在任意表格区域内（避免表格正文重复提取）。"""
+    x0, y0, x1, y1 = bbox
+    area = max((x1 - x0) * (y1 - y0), 1e-6)
+    for rx0, ry0, rx1, ry1 in regions:
+        ix0, iy0 = max(x0, rx0), max(y0, ry0)
+        ix1, iy1 = min(x1, rx1), min(y1, ry1)
+        if ix1 > ix0 and iy1 > iy0:
+            inter = (ix1 - ix0) * (iy1 - iy0)
+            if inter / area >= 0.5:
+                return True
+    return False
+
+
+def _extract_pdf_page_text(page) -> str:
+    """提取单页 PDF 文本：若页面含结构化表格则保留 Markdown 表格并按阅读顺序混排，否则退回默认 get_text()。"""
+    try:
+        finder = page.find_tables()
+        tables = list(getattr(finder, "tables", ()) or ())
+    except Exception:
+        tables = []
+
+    table_items: list[tuple[float, float, str]] = []
+    table_bboxes: list[tuple[float, float, float, float]] = []
+    for table in tables:
+        try:
+            md = _table_to_markdown(table.extract())
+        except Exception:
+            md = ""
+        if not md:
+            continue
+        bbox = tuple(table.bbox)
+        table_bboxes.append(bbox)
+        table_items.append((bbox[1], bbox[0], md))
+
+    if not table_items:
+        return page.get_text().strip()
+
+    items: list[tuple[float, float, str]] = list(table_items)
+    for block in page.get_text("blocks"):
+        if len(block) < 7 or block[6] != 0:  # 0 = 文本块，跳过图片块
+            continue
+        text = (block[4] or "").strip()
+        if not text:
+            continue
+        bbox = (float(block[0]), float(block[1]), float(block[2]), float(block[3]))
+        if _rect_overlaps_any(bbox, table_bboxes):
+            continue
+        items.append((bbox[1], bbox[0], text))
+
+    items.sort(key=lambda item: (round(item[0], 1), round(item[1], 1)))
+    return "\n\n".join(text for _, _, text in items).strip()
+
+
 def _load_pdf(path: Path) -> list[Document]:
-    """PDF：每页一个 Document，正文是 page.get_text() 的默认输出（去首尾空白），page 为 0 起的页码。"""
+    """PDF：每页一个 Document（含表格页自动保留 Markdown 表格结构），page 为 0 起的页码。"""
     import pymupdf
 
     with _PDF_LOCK, pymupdf.open(path) as doc:
@@ -99,7 +177,7 @@ def _load_pdf(path: Path) -> list[Document]:
             raise ValueError(f"PDF 已加密，无法解析：{path.name}")
         metadata = _pdf_metadata(doc, path)
         return [
-            Document(page_content=page.get_text().strip(), metadata={**metadata, "page": page.number})
+            Document(page_content=_extract_pdf_page_text(page), metadata={**metadata, "page": page.number})
             for page in doc
         ]
 

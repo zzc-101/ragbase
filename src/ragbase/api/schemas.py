@@ -179,6 +179,25 @@ class DocumentsResponse(BaseModel):
     documents: list[DocumentInfo]
 
 
+class DocumentChunkItem(BaseModel):
+    chunk_id: str
+    chunk_index: int | None = Field(None, description="片段在文档内的序号（0 起）")
+    text: str
+    length: int = Field(description="片段字符数")
+    page: int | None = Field(None, description="页码（1 起，仅 PDF 有）")
+    heading_path: str | None = None
+
+
+class DocumentChunksResponse(BaseModel):
+    name: str
+    total: int = Field(description="该文档在索引中的片段总数")
+    filtered_total: int = Field(description="符合当前筛选条件的片段数")
+    offset: int
+    limit: int
+    toc: list[str] = Field(default_factory=list, description="该文档的章节路径列表")
+    chunks: list[DocumentChunkItem]
+
+
 class JobResponse(BaseModel):
     job_id: str
     kb_id: str = "default"

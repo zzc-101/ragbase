@@ -159,6 +159,86 @@ def test_project_does_not_import_langchain_community_or_construct_chatopenai_els
     assert not direct, f"llm/factory.py 之外直接构造了 ChatOpenAI：{direct}"
 
 
+def test_pdf_table_preserved_as_markdown():
+    """含网格线的 PDF 表格应被提取为 Markdown 表格，并与正文按阅读顺序混排。"""
+    path = DIR / "with-table.pdf"
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_text((72, 60), "Intro paragraph")
+    # 画一个 3x2 网格表格（x: 72, 220, 380；y: 90, 120, 150, 180）
+    xs = [72, 220, 380]
+    ys = [90, 120, 150, 180]
+    for y in ys:
+        page.draw_line((xs[0], y), (xs[-1], y))
+    for x in xs:
+        page.draw_line((x, ys[0]), (x, ys[-1]))
+    cells = [
+        ("Metric", "Formula"),
+        ("CPI", "EV / AC"),
+        ("SPI", "EV / PV"),
+    ]
+    for r, row in enumerate(cells):
+        for c, val in enumerate(row):
+            page.insert_text((xs[c] + 8, ys[r] + 20), val)
+    page.insert_text((72, 220), "Outro paragraph")
+    doc.save(path)
+    doc.close()
+
+    docs = load_document(path)
+    assert len(docs) == 1
+    content = docs[0].page_content
+    assert "Intro paragraph" in content and "Outro paragraph" in content
+    assert "| Metric | Formula |" in content
+    assert "| --- | --- |" in content
+    assert "| CPI | EV / AC |" in content
+    assert "| SPI | EV / PV |" in content
+    assert content.index("Intro paragraph") < content.index("| Metric | Formula |") < content.index("Outro paragraph")
+
+
+def test_cleaner_and_splitter_preserve_tables_code_and_md_headings():
+    from langchain_core.documents import Document
+
+    from ragbase.ingest.cleaner import clean_documents
+    from ragbase.ingest.splitter import split_documents
+
+    # 1. 清洗器不应把跨页重复的 Markdown 表格分隔行误删，且代码块内保留缩进
+    pages = [
+        Document(
+            page_content=f"统一页眉示例文案\n\n| 列A | 列B |\n| --- | --- |\n| 值{i} | 说明{i} |\n\n```python\ndef f():\n    return {i}\n```",
+            metadata={"source": "demo.md"},
+        )
+        for i in range(4)
+    ]
+    cleaned, _ = clean_documents(pages)
+    assert len(cleaned) == 4
+    assert all("| --- | --- |" in d.page_content for d in cleaned)
+    assert all("    return " in d.page_content for d in cleaned)
+    assert all("统一页眉示例文案" not in d.page_content for d in cleaned)
+
+    # 2. 结构感知切分：提取 Markdown 章节路径、保护表格与代码块、超大表格续片重复表头
+    rows = "\n".join(f"| 项目{i} | 这是第{i}条较长的指标说明文案内容用于触发续片切分 |" for i in range(1, 15))
+    md_text = (
+        "# 第一章 架构设计\n\n"
+        "## 1.1 性能指标\n\n"
+        "| 指标 | 说明 |\n| --- | --- |\n"
+        f"{rows}\n\n"
+        "## 1.2 示例代码\n\n"
+        "```python\n"
+        + "\n".join(f"def step_{i}(x):\n    return x + {i}" for i in range(12))
+        + "\n```\n"
+    )
+    chunks, _ = split_documents([Document(page_content=md_text, metadata={"source": "guide.md"})], chunk_size=220, chunk_overlap=20)
+    table_chunks = [c for c in chunks if "| 指标 | 说明 |" in c.page_content]
+    assert len(table_chunks) >= 2, "超大表格应按行切分为多片且每片保留表头"
+    assert all("| --- | --- |" in c.page_content for c in table_chunks)
+    assert all(c.metadata.get("heading_path") == "第一章 架构设计 > 1.1 性能指标" for c in table_chunks)
+
+    code_chunks = [c for c in chunks if "def step_" in c.page_content]
+    assert len(code_chunks) >= 2, "超大代码块应按行切分且每片保留围栏"
+    assert all("```python\n" in c.page_content and c.page_content.endswith("\n```") for c in code_chunks)
+    assert all(c.metadata.get("heading_path") == "第一章 架构设计 > 1.2 示例代码" for c in code_chunks)
+
+
 if __name__ == "__main__":
     tests = [value for name, value in sorted(globals().items()) if name.startswith("test_")]
     for test in tests:

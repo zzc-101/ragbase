@@ -59,6 +59,25 @@ export interface DocumentInfo {
   has_headings: boolean
 }
 
+export interface DocumentChunkItem {
+  chunk_id: string
+  chunk_index: number | null
+  text: string
+  length: number
+  page: number | null
+  heading_path: string | null
+}
+
+export interface DocumentChunksResponse {
+  name: string
+  total: number
+  filtered_total: number
+  offset: number
+  limit: number
+  toc: string[]
+  chunks: DocumentChunkItem[]
+}
+
 export type JobStatus = 'pending' | 'running' | 'succeeded' | 'failed'
 
 export interface Job {
@@ -527,6 +546,22 @@ export async function getHealth(kb?: string): Promise<Health> {
 
 export const getDocuments = (kb?: string) =>
   request<{ documents: DocumentInfo[] }>(withKb('/documents', kb)).then((r) => r.documents)
+
+export const getDocumentChunks = (
+  name: string,
+  opts: { q?: string; heading?: string; page?: number; offset?: number; limit?: number } = {},
+  kb?: string,
+) => {
+  const params = new URLSearchParams()
+  if (kb) params.set('kb', kb)
+  if (opts.q?.trim()) params.set('q', opts.q.trim())
+  if (opts.heading?.trim()) params.set('heading', opts.heading.trim())
+  if (opts.page != null && opts.page >= 1) params.set('page', String(opts.page))
+  if (opts.offset != null && opts.offset > 0) params.set('offset', String(opts.offset))
+  if (opts.limit != null) params.set('limit', String(opts.limit))
+  const qs = params.toString()
+  return request<DocumentChunksResponse>(`/documents/${encodeURIComponent(name)}/chunks${qs ? `?${qs}` : ''}`)
+}
 
 export const deleteDocument = (name: string, kb?: string) =>
   request<{ name: string; chunks_deleted: number }>(
