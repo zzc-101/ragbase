@@ -31,6 +31,8 @@ export interface ModelInfo {
   model: string | null
 }
 
+export type RetrievalMode = 'vector' | 'bm25' | 'hybrid'
+
 export interface Health {
   status: 'ok' | 'not_ready'
   chunk_count: number | null
@@ -41,7 +43,7 @@ export interface Health {
   device: string
   embedding: ModelInfo
   reranker: ModelInfo
-  mode: 'vector' | 'bm25' | 'hybrid'
+  mode: RetrievalMode
   llm_configured: boolean
   llm_protocol: string
   llm_model: string | null
@@ -327,6 +329,33 @@ export interface ChunkPreviewResponse {
   samples: ChunkPreviewSample[]
 }
 
+export interface SearchChunk {
+  rank: number
+  chunk_id: string
+  text: string
+  source: string
+  page: number | null
+  heading_path: string | null
+  scores: Scores
+}
+
+export interface SearchRequest {
+  query: string
+  mode?: RetrievalMode
+  top_k?: number
+  min_score?: number
+  sources?: string[]
+  include_candidates?: boolean
+}
+
+export interface SearchResponse {
+  refused: boolean
+  top_score: number | null
+  chunks: SearchChunk[]
+  candidates?: SearchChunk[]
+  took_ms: number
+}
+
 export interface NeighborChunk {
   chunk_id: string
   chunk_index: number | null
@@ -575,7 +604,10 @@ export const getReport = (id: number, kb?: string) => request<Report>(withKb(`/d
 export const deleteReport = (id: number, kb?: string) =>
   request<{ deleted: boolean }>(withKb(`/diagnose/reports/${id}`, kb), jsonInit('DELETE'))
 
-// ---- 邻接片段
+// ---- 邻接片段与命中测试
+export const searchKnowledge = (body: SearchRequest, kb?: string) =>
+  request<SearchResponse>(withKb('/search', kb), jsonInit('POST', body))
+
 export const getChunkNeighbors = (chunkId: string, before = 1, after = 1, kb?: string) =>
   request<NeighborsResponse>(
     withKb(`/chunks/${encodeURIComponent(chunkId)}/neighbors?before=${before}&after=${after}`, kb),

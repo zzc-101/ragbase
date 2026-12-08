@@ -10,6 +10,7 @@ import { DiagnosePage } from '@/pages/DiagnosePage'
 import { KBSettingsPage } from '@/pages/KBSettingsPage'
 import { KBsPage } from '@/pages/KBsPage'
 import { LibraryPage } from '@/pages/LibraryPage'
+import { SearchPage } from '@/pages/SearchPage'
 
 function LegacyRedirect({ suffix = '' }: { suffix?: string }) {
   const { basePath } = useKB()
@@ -38,6 +39,7 @@ export default function App() {
               <Route path="kb/:kbId" element={<ChatPage />} />
               <Route path="kb/:kbId/c/:sessionId" element={<ChatPage />} />
               <Route path="kb/:kbId/library" element={<LibraryPage />} />
+              <Route path="kb/:kbId/search" element={<SearchPage />} />
               <Route path="kb/:kbId/diagnose" element={<DiagnosePage />} />
               <Route path="kb/:kbId/settings" element={<KBSettingsPage />} />
 

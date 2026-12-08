@@ -21,7 +21,7 @@ NO_AUTH_EXPOSED_WARNING = "未设置 RAG_API_KEY，服务对外暴露且没有�
 _PUBLIC_EXACT = frozenset({"/", "/kbs", "/library", "/diagnose", "/docs", "/redoc", "/openapi.json", "/docs/oauth2-redirect"})
 _PUBLIC_PATTERNS = (
     re.compile(r"/c/[^/]+"),
-    re.compile(r"/kb/[a-z0-9][a-z0-9_-]{0,31}(?:/(?:library|diagnose|settings|c/[^/]+))?"),
+    re.compile(r"/kb/[a-z0-9][a-z0-9_-]{0,31}(?:/(?:library|search|diagnose|settings|c/[^/]+))?"),
     re.compile(r"/assets/.+"),
 )
 _PUBLIC_METHODS = frozenset({"GET", "HEAD"})

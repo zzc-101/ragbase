@@ -16,7 +16,7 @@ interface KBContextValue {
   /** 当前知识库的路由前缀：/kb/<kbId> */
   basePath: string
   /** 切换到指定知识库（保持在同类子页面或回到对话页） */
-  switchKB: (nextId: string, subPath?: '' | '/library' | '/diagnose' | '/settings') => void
+  switchKB: (nextId: string, subPath?: '' | '/library' | '/search' | '/diagnose' | '/settings') => void
 }
 
 const KBContext = createContext<KBContextValue>({
@@ -57,14 +57,15 @@ export function KBProvider({ children }: { children: ReactNode }) {
   const kb = useMemo(() => kbs.find((item) => item.id === kbId), [kbs, kbId])
 
   const switchKB = useCallback(
-    (nextId: string, subPath?: '' | '/library' | '/diagnose' | '/settings') => {
+    (nextId: string, subPath?: '' | '/library' | '/search' | '/diagnose' | '/settings') => {
       safeStorage.set('local', ACTIVE_KB_KEY, nextId)
       if (subPath !== undefined) {
         navigate(`/kb/${encodeURIComponent(nextId)}${subPath}`)
         return
       }
-      // 保留当前所处的功能页（知识库 / 体检 / 设置），对话页切库后进入新对话
+      // 保留当前所处的功能页（知识库 / 命中测试 / 体检 / 设置），对话页切库后进入新对话
       if (pathname.endsWith('/library')) navigate(`/kb/${encodeURIComponent(nextId)}/library`)
+      else if (pathname.endsWith('/search')) navigate(`/kb/${encodeURIComponent(nextId)}/search`)
       else if (pathname.endsWith('/diagnose')) navigate(`/kb/${encodeURIComponent(nextId)}/diagnose`)
       else if (pathname.endsWith('/settings')) navigate(`/kb/${encodeURIComponent(nextId)}/settings`)
       else navigate(`/kb/${encodeURIComponent(nextId)}`)

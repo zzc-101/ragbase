@@ -1,4 +1,4 @@
-import { ArrowLeft, BookOpen, MessageSquare, Settings, Stethoscope } from 'lucide-react'
+import { ArrowLeft, BookOpen, Crosshair, MessageSquare, Settings, Stethoscope } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { Link } from 'react-router'
 import { SidebarTrigger } from '@/components/AppShell'
@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button'
 import { useKB } from '@/hooks/useKB'
 import { cn } from '@/lib/utils'
 
-export type KBManageTab = 'library' | 'diagnose' | 'settings'
+export type KBManageTab = 'library' | 'search' | 'diagnose' | 'settings'
 
 interface Props {
   activeTab: KBManageTab
@@ -16,6 +16,7 @@ interface Props {
 
 const TABS: { key: KBManageTab; label: string; suffix: string; icon: typeof BookOpen }[] = [
   { key: 'library', label: '文档管理', suffix: '/library', icon: BookOpen },
+  { key: 'search', label: '命中测试', suffix: '/search', icon: Crosshair },
   { key: 'diagnose', label: '检索体检', suffix: '/diagnose', icon: Stethoscope },
   { key: 'settings', label: '库设置', suffix: '/settings', icon: Settings },
 ]

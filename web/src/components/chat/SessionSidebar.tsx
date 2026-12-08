@@ -56,6 +56,7 @@ export function SessionSidebar({ onNavigate, onCollapse }: Props) {
   const inKBManage =
     pathname === '/kbs' ||
     pathname.endsWith('/library') ||
+    pathname.endsWith('/search') ||
     pathname.endsWith('/diagnose') ||
     pathname.endsWith('/settings')
   const inNewChat = !inKBManage && !pathname.includes('/c/')

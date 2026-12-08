@@ -1241,6 +1241,7 @@ def _mount_web(app: FastAPI, dist: Path) -> None:
         "/c/{session_id}",
         "/kb/{kb_id}",
         "/kb/{kb_id}/library",
+        "/kb/{kb_id}/search",
         "/kb/{kb_id}/diagnose",
         "/kb/{kb_id}/settings",
         "/kb/{kb_id}/c/{session_id}",

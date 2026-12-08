@@ -1,38 +1,46 @@
 # ragbase
 
-开箱即用的 RAG 服务，**仅提供 RAG 能力**（没有用户体系）：对你的 PDF / Word / Markdown / 文本资料做**混合检索 + 精排 + 低分拒答 + 引用溯源**，带多轮**对话 Agent** 和 **Web 界面**，通过命令行或 HTTP API 使用。检索得分不够就老实拒答、不调用大模型；回答先逐字摘录依据再作答，每句话都能追溯到文件、页码和章节。
+轻量、可自托管的多知识库 RAG 服务，聚焦检索与问答本身（不带用户体系）。对 PDF / Word / Markdown / 文本资料做**混合检索 + 精排 + 低分拒答 + 引用溯源**，提供 **Web 界面**、**HTTP API**、**命令行**和 **MCP 服务**四种使用方式。
+
+检索得分不够时直接拒答、不调用大模型；有依据时先摘录片段再作答，每条结论都能追溯到文件、页码、章节以及前后文。
 
 ## 特性
 
-- **混合检索**：向量召回 + BM25（jieba 中文分词）两路，RRF 融合，再用 reranker 精排；支持按书（文件）过滤。
-- **低分拒答与幻觉抑制**：最相关片段得分低于阈值直接拒答；只把足够相关的片段交给大模型；“先摘录依据，再回答”。
-- **引用溯源**：回答带 `[n]` 引用，对应文件名、页码、PDF 书签章节路径和各路得分。
-- **对话 Agent**：多轮追问、按需检索、会话级引用编号、流式输出（SSE）。
-- **会话持久化（SQLite）**：内置 SQLite 数据库（零额外服务），会话的完整历史和引用重启后仍在，只在手动删除时才清掉；大模型只看到最近 N 轮。
-- **增量入库**：新增 / 修改 / 删除自动识别；服务在线时可通过 Web 界面或 API 上传文档。
-- **模型可本地可云端**：embedding / reranker 可选本地 Qwen3（Apple Silicon / CUDA / CPU）或云端 API；大模型走任意 OpenAI 兼容服务。
-- **向量库可插拔**：Chroma（默认）/ Qdrant（嵌入式或服务端），可无损迁移。
-- **安全默认**：可选静态 API Key 鉴权（默认拒绝 + 公开白名单）、CORS、`ragbase doctor` 体检。
-- **体检**：`ragbase diagnose` 或 Web 的“体检”页——当前参数、各阶段召回质量与耗时、调参建议（不调用大模型）；报告存进数据库保留历史，可两次对比；题集可在 Web 上增删改、导入导出。
-- **评测**：Ragas、无需大模型的词面指标、拒答阈值校准脚本。
+- **多知识库管理**：按主题创建多个相互隔离的知识库（独立文档目录、向量索引、BM25 快照与评测数据）；每个库可单独配置切片参数（`chunk_size` / `chunk_overlap`），支持切片预览和在线重建索引。
+- **混合检索与前后文**：向量召回 + BM25（jieba 中文分词）两路 RRF 融合，再用 Reranker 精排；支持按文档范围过滤，以及按 `chunk_id` 拉取前后相邻片段，补全被切分截断的表格、公式或长段落。
+- **低分拒答与引用溯源**：最相关片段得分低于阈值时直接拒答；回答附带 `[n]` 引用，对应文件名、页码、PDF 书签章节和各路检索得分。
+- **多轮对话与推理展示**：内置对话 Agent，按需触发检索并支持 SSE 流式输出；大模型返回思考过程（如推理模型的 `reasoning_content`）时，界面以折叠块流式展示；会话与引用持久化在内置 SQLite 中，不依赖外部数据库。
+- **命中测试与检索体检**：
+  - **命中测试页**：直接输入问题，实时调节检索模式（混合 / 向量 / 关键词）、`Top K`、拒答阈值和文档范围，对比精排前后候选、查看前后文，并可一键存为评测题。
+  - **检索体检页 & `ragbase diagnose`**：不调用大模型，测出当前参数下各阶段的召回质量与耗时，给出调参建议；体检报告存入数据库，支持历史对比与题集导入导出。
+- **MCP 服务接入**：内置 Streamable HTTP（`POST /mcp`）和 stdio 桥接（`ragbase mcp`），可直接接入 Claude Desktop、Cursor、Windsurf 等客户端，复用已启动服务里的模型与索引，不重复占显存。
+- **模型与向量库可替换**：embedding / reranker 支持本地 Qwen3（Apple Silicon / CUDA / CPU）或云端 API；大模型兼容任意 OpenAI 协议服务；向量库支持 Chroma（默认）与 Qdrant，可无损迁移。
+- **安全与运维**：可选静态 API Key 鉴权（默认拒绝 + 公开白名单）、CORS、`ragbase doctor` 环境自检。
+
+## Web 界面
+
+启动服务后打开 <http://127.0.0.1:8000/>，主要分为两块：
+
+- **对话页**（`/kb/:kbId`）：极简左侧栏包含「新对话」「知识库管理」与跨库历史对话；顶部随时切换当前知识库，支持按文档限定检索范围、思考过程折叠流式展示、引用溯源抽屉及前后文展开。
+- **知识库管理**（`/kbs`）：查看全部知识库状态或新建知识库；进入单个库后通过顶部标签切换 **文档管理**（上传 / 删除 / 增量入库）、**命中测试**（交互调参与召回排查）、**检索体检**（题集管理与报告对比）、**库设置**（简介、切片参数预览与重建）。
 
 ## 架构
 
 ```mermaid
 flowchart LR
-    A["文档<br>PDF · docx · md · txt"] --> B["解析 · 清洗 · 切分"] --> C["embedding"] --> D[("向量库<br>Chroma / Qdrant")]
-    Q["问题"] --> E["向量召回 + BM25 召回"]
+    A["文档<br>PDF · docx · md · txt"] --> B["解析 · 清洗 · 按库切分"] --> C["embedding"] --> D[("向量库<br>Chroma / Qdrant")]
+    Q["问题 / MCP 工具调用"] --> E["向量召回 + BM25 召回"]
     D --> E
     E --> F["RRF 融合 Top20"] --> G["Reranker 精排 Top5"] --> H{"得分 ≥ 阈值？"}
     H -- 否 --> I["拒答（不调用大模型）"]
-    H -- 是 --> J["大模型：先摘录依据再作答<br>（/ask 固定流程 · /chat Agent 自主检索）"] --> K["答案 + 引用"]
+    H -- 是 --> J["/search 命中返回 · /mcp 片段与前后文<br>/ask 固定问答 · /chat Agent 流式对话"] --> K["结果 + 引用 + 前后文"]
 ```
 
 细节见 [docs/architecture.md](docs/architecture.md)。
 
 ## 快速开始
 
-你需要：**一个 OpenAI 兼容的大模型服务**（OpenAI、DeepSeek、通义、火山方舟、本地 Ollama / vLLM 等；地址 `RAG_LLM_BASE_URL`、密钥 `RAG_LLM_API_KEY`、模型名 `RAG_LLM_MODEL`，不配也能启动和检索，只是不能问答 / 对话）、**你的资料**，以及用本地模型时约 2.2 GB 磁盘（首次下载一次；也可以改用云端 embedding / reranker，不用下载）。三条路径任选其一，最后浏览器打开 <http://127.0.0.1:8000/>。
+你需要：**一个 OpenAI 兼容的大模型服务**（OpenAI、DeepSeek、通义、火山方舟、本地 Ollama / vLLM 等；配置 `RAG_LLM_BASE_URL` / `RAG_LLM_API_KEY` / `RAG_LLM_MODEL`，不配也能启动并做检索和命中测试）、**你的资料**，以及使用本地模型时约 2.2 GB 磁盘（首次下载一次；全云端模式无需下载）。三条路径任选其一，完成后访问 <http://127.0.0.1:8000/>。
 
 ### 路径 A：Docker Compose（CPU 版，不用装 Python / Node）
 
@@ -53,7 +61,7 @@ git clone <本仓库地址> ragbase && cd ragbase
 scripts/start.sh                  # 国内网络：HF_ENDPOINT=https://hf-mirror.com scripts/start.sh
 ```
 
-依次：检查 `uv` → 安装依赖 → 构建 Web 界面（有 `pnpm` 时）→ 生成 `.env` → 下载模型 → `ragbase doctor` → 启动。可重复运行。首次运行后编辑 `.env`，把文档放进 `data/`，另开终端 `uv run ragbase ingest`，必要时重启服务。
+脚本依次执行：检查 `uv` → 安装依赖 → 构建 Web 界面（有 `pnpm` 时）→ 生成 `.env` → 下载模型 → `ragbase doctor` → 启动服务。首次启动后编辑 `.env`，之后可以直接在 Web 界面的「知识库管理」里新建知识库并上传文档。
 
 ### 路径 C：手动
 
@@ -62,16 +70,16 @@ uv sync                           # 需要 Python >= 3.12 和 uv（https://docs.
 uv run ragbase init               # 生成 data/、.env、bm25_userdict.txt（不覆盖已有文件）
 $EDITOR .env                      # 填 RAG_LLM_BASE_URL / RAG_LLM_API_KEY / RAG_LLM_MODEL
 uv run ragbase models download    # 下载 embedding + reranker（已缓存则跳过）
-cp ~/你的资料/*.pdf data/          # 放文档（只扫 data/ 顶层；.pdf .docx .md .markdown .txt）
+cp ~/你的资料/*.pdf data/          # 放文档（首次启动会自动归入默认知识库 kbs/default/data/）
 uv run ragbase ingest             # 建立索引（首次会向量化全部文档）
 uv run ragbase serve              # http://127.0.0.1:8000/
 ```
 
-Web 界面需要前端构建产物：`scripts/build_web.sh`（Node 22 + pnpm）；没有构建时 API 仍可用。**不知道哪里没配好：运行 `uv run ragbase doctor`**。
+Web 界面需要前端构建产物：`scripts/build_web.sh`（Node 22 + pnpm）；未构建时 HTTP API 和 MCP 仍可正常使用。**排查配置问题请运行 `uv run ragbase doctor`**。
 
 ## 最小配置
 
-`ragbase init` 生成的 `.env` 里示例都是注释掉的。**本地模型**（默认）只需要大模型三项：
+`ragbase init` 生成的 `.env` 中示例默认注释。**本地模型**（默认）只需配置大模型三项：
 
 ```dotenv
 RAG_LLM_BASE_URL=https://api.openai.com/v1
@@ -80,7 +88,7 @@ RAG_LLM_MODEL=gpt-4o-mini
 # RAG_API_KEY=                  # 对外开放服务时必填：ragbase init --api-key 或 openssl rand -hex 32
 ```
 
-**全云端**（无 GPU 的机器：不下载模型、启动时不加载 torch；地址和模型名只是示例，未逐一验证）：
+**全云端**（无 GPU 机器：不下载模型、启动时不加载 torch；以下地址与模型名为示例）：
 
 ```dotenv
 RAG_LLM_BASE_URL=...            # 同上
@@ -96,26 +104,33 @@ RAG_RERANKER_API_KEY=请替换为你的密钥
 RAG_RERANKER_MODEL=BAAI/bge-reranker-v2-m3
 ```
 
-换 embedding 必须 `ragbase ingest --full` 重建索引；换 reranker 要重新标定拒答阈值，见 [docs/models.md](docs/models.md)。全部配置项见 [docs/configuration.md](docs/configuration.md)，模板见 [.env.example](.env.example)。
+更换 embedding 后需通过 Web 库设置重建或 `ragbase ingest --full` 重建索引；更换 reranker 后建议重新标定拒答阈值，详见 [docs/models.md](docs/models.md)。全部配置项见 [docs/configuration.md](docs/configuration.md)，模板见 [.env.example](.env.example)。
 
 ## 使用
 
+### 命令行
+
 ```bash
-uv run ragbase ask                       # 命令行问答（--mode / --min-score / --source …）
-uv run ragbase chat                      # 命令行多轮对话（/new 新会话，exit 退出）
+uv run ragbase kb list                   # 查看全部知识库；kb create / kb delete 创建或删除
 uv run ragbase ingest                    # 增量入库；ingest --full 全量重建
-uv run ragbase eval --retrieval-only     # 评测（不调用大模型）
-uv run ragbase diagnose                  # 体检：当前参数、各阶段召回质量与耗时、调参建议（不调用大模型）；报告存进数据库，Web 体检页可查看
-uv run ragbase questions import FILE     # 评测题集导入（--replace 替换全部）；questions export FILE 导出
-uv run ragbase --help                    # 全部子命令：init models doctor serve ingest ask chat eval diagnose questions migrate-store
+uv run ragbase ask                       # 命令行单次问答（--mode / --min-score / --source …）
+uv run ragbase chat                      # 命令行多轮对话（/new 新会话，exit 退出）
+uv run ragbase diagnose                  # 检索体检（不调用大模型），报告存入数据库
+uv run ragbase eval --retrieval-only     # 检索评测（不调用大模型）
+uv run ragbase questions import FILE     # 评测题集导入（--replace 替换全部）；questions export 导出
+uv run ragbase mcp                       # MCP stdio 桥接，转发到运行中的 ragbase serve /mcp
+uv run ragbase --help                    # 全部子命令：init models doctor serve mcp kb ingest ask chat eval diagnose questions migrate-store
 ```
+
+### HTTP API 与 MCP
 
 ```bash
 curl -s -X POST http://127.0.0.1:8000/ask -H 'Content-Type: application/json' \
   -d '{"query": "关键路径法怎么计算总浮动时间"}'          # 启用鉴权时加 -H "Authorization: Bearer $RAG_API_KEY"
 ```
 
-服务运行时 <http://127.0.0.1:8000/docs> 是交互式 API 文档。
+- 交互式 API 文档：<http://127.0.0.1:8000/docs>（多知识库接口通过 `?kb=<id>` 指定目标库，默认 `default`）。
+- MCP 客户端接入（Streamable HTTP `POST /mcp` 与 stdio 桥接 `ragbase mcp`）见 [docs/mcp.md](docs/mcp.md)。
 
 ## 文档
 
@@ -123,33 +138,34 @@ curl -s -X POST http://127.0.0.1:8000/ask -H 'Content-Type: application/json' \
 | --- | --- |
 | [docs/configuration.md](docs/configuration.md) | 全部配置项（由 `Settings` 生成）、优先级、`RAG_HOME` |
 | [docs/models.md](docs/models.md) | 本地 / 云端模型、示例组合、HF 镜像、索引签名规则、阈值重新标定、硬件 |
-| [docs/api.md](docs/api.md) | 全部 HTTP 接口（含会话、题集、体检）、鉴权、错误格式、SSE 事件、引用编号 |
+| [docs/api.md](docs/api.md) | HTTP 接口（检索、问答、会话、文档、题集、体检、前后文）、鉴权、错误格式、SSE 事件 |
+| [docs/mcp.md](docs/mcp.md) | MCP 服务端接入（Streamable HTTP / stdio 桥接）与邻接片段工具说明 |
 | [docs/deployment.md](docs/deployment.md) | Docker Compose、start.sh、反向代理 / HTTPS、安全清单、备份（含 `ragbase.db`）、升级 |
 | [docs/architecture.md](docs/architecture.md) | 解析 / 切分 / 增量入库 / 混合检索 / 拒答 / Agent / 数据库 / 向量库 / 模块地图 |
 | [docs/evaluation.md](docs/evaluation.md) | 评测指标、运行方式、题集格式、校准工作流 |
-| [docs/diagnostics.md](docs/diagnostics.md) | 体检（命令行与 Web）：题集、报告各项含义、历史与对比、建议规则与阈值、注意事项 |
+| [docs/diagnostics.md](docs/diagnostics.md) | 体检（命令行与 Web）：题集、报告各项含义、历史与对比、建议规则与阈值 |
 | [docs/development.md](docs/development.md) | 开发环境、前端、测试、CI、约定、如何扩展 |
 | [docs/troubleshooting.md](docs/troubleshooting.md) | 常见问题与排错 |
 | [CHANGELOG.md](CHANGELOG.md) | 更新日志 |
 
 ## 重要提示
 
-- **对外开放必须设置 `RAG_API_KEY`**（监听 `0.0.0.0` / Docker 发布到非本机 / 公网）。否则任何能访问端口的人都能查询你的知识库、消耗你的大模型额度、上传 / 删除文档；并放在 HTTPS 反向代理后面（密钥是明文 Bearer 令牌）。见[安全清单](docs/deployment.md#安全清单)。
-- **服务运行期间不要运行 `ragbase ingest --full`**（会清空整个向量库，而服务进程还持有该索引）；增量 `ragbase ingest` 也不要与服务同时运行。服务在线时用 Web 界面“知识库”页或 `POST /documents` / `POST /ingest`。
-- **嵌入式 Qdrant**（只设 `RAG_VECTOR_STORE=qdrant`）同一目录同一时刻只允许一个进程写，不能和运行中的 `serve` 同时跑 `ingest` / `migrate-store`。
-- 服务**必须单进程**，不要加 `--workers`。
-- 命令在**项目主目录**（`RAG_HOME`，默认当前目录）下读写 `data/`、索引、`ragbase.db` 和 `.env`；在别的目录运行请先设置 `RAG_HOME`。
-- 会话、评测题集和体检报告都存在 `ragbase.db` 里，**备份它**（运行中不要只拷这一个文件，见[备份](docs/deployment.md#备份)）。
-- 不会自动 OCR：扫描版 PDF（没有文本层）需要先自行做 OCR。
+- **对外开放必须设置 `RAG_API_KEY`**（监听 `0.0.0.0` / Docker 发布到非本机 / 公网），并放在 HTTPS 反向代理后面（密钥为明文 Bearer 令牌）。见[安全清单](docs/deployment.md#安全清单)。
+- **服务运行期间不要直接运行 `ragbase ingest` / `ragbase ingest --full`**（避免与服务进程并发写索引）。服务在线时请使用 Web 界面「知识库管理」或 `POST /documents` / `POST /ingest` / 重建接口。
+- **嵌入式 Qdrant**（仅设 `RAG_VECTOR_STORE=qdrant`）同一目录同一时刻只允许一个进程写入。
+- 服务**必须单进程**运行，不要加 `--workers`。
+- 命令在**项目主目录**（`RAG_HOME`，默认当前目录）下读写 `kbs/`、`ragbase.db` 和 `.env`；在其他目录运行前请设置 `RAG_HOME`。
+- 知识库元数据、会话历史、评测题集与体检报告都保存在 `ragbase.db` 中，请定期做好备份（运行中不要直接拷贝单文件，见[备份](docs/deployment.md#备份)）。
+- 不内置 OCR：扫描版 PDF（无文本层）需先自行 OCR 后再入库。
 
 ## 项目状态
 
-- **尚未发布**（版本 `0.1.0`，见 [CHANGELOG.md](CHANGELOG.md)），接口和配置在 1.0 之前可能变化。
-- **Docker 文件（`Dockerfile`、`docker-compose.yml`）尚未在真实环境验证镜像构建和运行**，只做过静态校验。
-- 对话 Agent 依赖模型的工具调用能力，单元测试用的是假模型，**未用真实大模型验证**；Agent 的系统提示词里目前写着作者语料（《系统架构设计师》《信息系统项目管理师》教材）的领域文案，换领域请改 `agent/service.py` 与 `agent/tools.py`。
-- 本地模型在 Apple Silicon（MPS）上日常使用；CUDA 路径代码支持但未实测；云端服务商的具体地址 / 模型 ID 均为示例，未逐一验证。
-- 默认拒答阈值（0.7 / 0.95）按作者语料上的本地 Qwen3-Reranker-0.6B 标定，换语料 / 换 reranker 请用 `scripts/calibrate_rerank_threshold.py` 重新标定。
-- 数据库用 WAL 模式，**Docker Desktop（macOS）的绑定目录上有已知风险**，Docker 部署本身尚未验证，见[备份](docs/deployment.md#备份数据库ragbasedb)。
+- **尚未正式发布**（版本 `0.1.0`，见 [CHANGELOG.md](CHANGELOG.md)），1.0 之前接口和配置仍可能调整。
+- **Docker 文件（`Dockerfile`、`docker-compose.yml`）仅做过静态校验**，尚未在真实环境完整验证镜像构建与运行。
+- 对话 Agent 已对接真实 OpenAI 兼容模型（支持流式与思考过程展示），单元测试使用假模型；新建知识库会根据库名和简介自动生成系统提示词（默认库的默认文案在 `agent/service.py` 中，可按需修改）。
+- 本地模型在 Apple Silicon（MPS）上日常使用；CUDA 路径代码支持但未实测；云端模型地址与名称均为示例。
+- 默认拒答阈值（0.7 / 0.95）按本地 Qwen3-Reranker-0.6B 标定，换语料或换 reranker 后建议结合 Web 命中测试页和 `scripts/calibrate_rerank_threshold.py` 重新调整。
+- SQLite 使用 WAL 模式，在 Docker Desktop（macOS）的绑定目录上存在已知风险，见[备份](docs/deployment.md#备份数据库ragbasedb)。
 
 ## 开发
 
@@ -159,4 +175,4 @@ uv run python tests/run_all.py           # 全部单元测试（不加载模型�
 cd web && pnpm install && pnpm dev       # 前端热更新，代理到 127.0.0.1:8000
 ```
 
-详见 [docs/development.md](docs/development.md)（项目结构、测试约定、CI、如何新增向量库 / 模型提供方）。
+详见 [docs/development.md](docs/development.md)。
