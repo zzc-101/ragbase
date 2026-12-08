@@ -24,6 +24,8 @@ interface ChatContextValue {
   historyError: string | null
   selectedSources: string[]
   setSelectedSources: (sources: string[]) => void
+  selectedModelId: string | undefined
+  setSelectedModelId: (modelId: string | undefined) => void
   send: (text: string) => Promise<void>
   stop: () => void
   retry: (messageId: string) => void
@@ -51,13 +53,33 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   const [historyLoading, setHistoryLoading] = useState(false)
   const [historyError, setHistoryError] = useState<string | null>(null)
   const [selectedSources, setSelectedSources] = useState<string[]>([])
+  const [selectedModelId, setSelectedModelIdState] = useState<string | undefined>(() => {
+    try {
+      return localStorage.getItem('rag-chat-model') || undefined
+    } catch {
+      return undefined
+    }
+  })
 
   const sessionIdRef = useRef<string | undefined>(undefined)
   const controllerRef = useRef<AbortController | null>(null)
   const sourcesRef = useRef<string[]>([])
+  const modelIdRef = useRef<string | undefined>(selectedModelId)
   const cacheRef = useRef(new Map<string, ChatMessage[]>())
   const loadTokenRef = useRef(0)
   const prevKbRef = useRef(kbId)
+
+  const setSelectedModelId = useCallback((id: string | undefined) => {
+    const clean = id?.trim() || undefined
+    modelIdRef.current = clean
+    setSelectedModelIdState(clean)
+    try {
+      if (clean) localStorage.setItem('rag-chat-model', clean)
+      else localStorage.removeItem('rag-chat-model')
+    } catch {
+      // 忽略无痕模式存储限制
+    }
+  }, [])
 
   // 切换知识库时清空当前对话状态和已选书目
   useEffect(() => {
@@ -138,7 +160,12 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       try {
         const sources = sourcesRef.current
         const response = await openChatStream(
-          { session_id: sessionIdRef.current, message, sources: sources.length ? sources : undefined },
+          {
+            session_id: sessionIdRef.current,
+            message,
+            sources: sources.length ? sources : undefined,
+            model_id: modelIdRef.current,
+          },
           controller.signal,
           kbId,
         )
@@ -287,13 +314,29 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       historyError,
       selectedSources: validSources,
       setSelectedSources,
+      selectedModelId,
+      setSelectedModelId,
       send,
       stop,
       retry,
       syncRoute,
       forget,
     }),
-    [sessionId, messages, streaming, historyLoading, historyError, validSources, send, stop, retry, syncRoute, forget],
+    [
+      sessionId,
+      messages,
+      streaming,
+      historyLoading,
+      historyError,
+      validSources,
+      selectedModelId,
+      setSelectedModelId,
+      send,
+      stop,
+      retry,
+      syncRoute,
+      forget,
+    ],
   )
 
   return <ChatContext.Provider value={value}>{children}</ChatContext.Provider>

@@ -1,5 +1,5 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { Database, PanelLeftClose, SquarePen, Trash2 } from 'lucide-react'
+import { Database, PanelLeftClose, SlidersHorizontal, SquarePen, Trash2 } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router'
 import { toast } from 'sonner'
@@ -53,13 +53,14 @@ export function SessionSidebar({ onNavigate, onCollapse }: Props) {
   const kbNameMap = useMemo(() => new Map(kbs.map((item) => [item.id, item.name])), [kbs])
   const multiKB = kbs.length > 1
 
+  const inSystemSettings = pathname === '/settings'
   const inKBManage =
     pathname === '/kbs' ||
     pathname.endsWith('/library') ||
     pathname.endsWith('/search') ||
     pathname.endsWith('/diagnose') ||
-    pathname.endsWith('/settings')
-  const inNewChat = !inKBManage && !pathname.includes('/c/')
+    (pathname.startsWith('/kb/') && pathname.endsWith('/settings'))
+  const inNewChat = !inKBManage && !inSystemSettings && !pathname.includes('/c/')
 
   const remove = useMutation({
     mutationFn: async (id: string) => {
@@ -116,7 +117,7 @@ export function SessionSidebar({ onNavigate, onCollapse }: Props) {
         )}
       </div>
 
-      {/* 极简主导航：只保留「新对话」与「知识库管理」 */}
+      {/* 极简主导航：新对话 / 知识库管理 / 系统配置 */}
       <nav aria-label="主导航" className="shrink-0 space-y-0.5 px-2 pb-3">
         <Link to={basePath} onClick={onNavigate} className={navItemClass(inNewChat && !activeChatId)}>
           <SquarePen className="size-4 shrink-0 text-muted-foreground" />
@@ -126,6 +127,10 @@ export function SessionSidebar({ onNavigate, onCollapse }: Props) {
           <Database className="size-4 shrink-0 text-muted-foreground" />
           <span className="flex-1 truncate">知识库管理</span>
           {kbs.length > 0 && <span className="tabular text-xs text-muted-foreground">{kbs.length}</span>}
+        </Link>
+        <Link to="/settings" onClick={onNavigate} aria-current={inSystemSettings ? 'page' : undefined} className={navItemClass(inSystemSettings)}>
+          <SlidersHorizontal className="size-4 shrink-0 text-muted-foreground" />
+          <span>系统配置</span>
         </Link>
       </nav>
 
@@ -148,7 +153,7 @@ export function SessionSidebar({ onNavigate, onCollapse }: Props) {
             <ul className="space-y-0.5">
               {sessions?.map((session) => {
                 const targetKb = session.kb_id || kbId
-                const active = !inKBManage && session.session_id === activeChatId
+                const active = !inKBManage && !inSystemSettings && session.session_id === activeChatId
                 const kbLabel = multiKB ? kbNameMap.get(targetKb) ?? targetKb : null
                 return (
                   <li key={session.session_id} className="group relative">

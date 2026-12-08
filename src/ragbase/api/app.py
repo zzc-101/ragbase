@@ -78,6 +78,12 @@ from ragbase.api.schemas import (
     KnowledgeBaseListResponse,
     KnowledgeBaseUpdate,
     KnowledgeBaseUpdateResponse,
+    LLMModelCreate,
+    LLMModelDeleteResponse,
+    LLMModelInfo,
+    LLMModelListResponse,
+    LLMModelTestResponse,
+    LLMModelUpdate,
     LivenessResponse,
     ModelInfo,
     NeighborsResponse,
@@ -97,6 +103,8 @@ from ragbase.api.schemas import (
     SessionDeleteResponse,
     SessionListResponse,
     SessionResponse,
+    SystemConfigResponse,
+    SystemRetrievalDefaults,
     UploadResponse,
     to_chunk,
     to_citation,
@@ -132,6 +140,16 @@ from ragbase.kbs import (
 )
 from ragbase.logging_setup import request_id_var, setup_logging
 from ragbase.ingest.common import collection_count
+from ragbase.llm.factory import create_chat_model_from_config
+from ragbase.llm.store import (
+    ENV_MODEL_ID,
+    LLMModelConflictError,
+    LLMModelNotFoundError,
+    LLMModelRecord,
+    LLMModelStore,
+    LLMModelValidationError,
+    mask_api_key,
+)
 from ragbase.mcp.server import MCPServer, PARSE_ERROR
 from ragbase.retrieval.hybrid import UnknownSourceError
 from ragbase.retrieval.pipeline import GenerationError, RAGPipeline, ask, build_pipeline, retrieve_and_rerank, should_refuse
@@ -333,6 +351,7 @@ def create_app(pipeline_factory=None, settings: Settings | None = None, ingest_f
         ensure_kb_layout(settings)
         app.state.db = db = open_database(settings)  # 目录不可写 / 文件损坏时抛 DatabaseError（中文说明），服务不启动
         app.state.kb_store = kb_store = KBStore(db)
+        app.state.llm_store = llm_store = LLMModelStore(db)
         app.state.chat_store = ChatStore(db)
         app.state.question_store = QuestionStore(db)
         app.state.report_store = ReportStore(db)
@@ -340,6 +359,7 @@ def create_app(pipeline_factory=None, settings: Settings | None = None, ingest_f
             settings,
             db,
             kb_store,
+            llm_store=llm_store,
             pipeline_factory=custom_pipeline_factory,
             chat_factory=custom_chat_factory,
             count_fn=lambda s: collection_count(s),
@@ -363,6 +383,7 @@ def create_app(pipeline_factory=None, settings: Settings | None = None, ingest_f
     app.state.chat = None
     app.state.db = None
     app.state.kb_store = None
+    app.state.llm_store = None
     app.state.registry = None
     app.state.chat_store = None
     app.state.question_store = None
@@ -692,7 +713,8 @@ def create_app(pipeline_factory=None, settings: Settings | None = None, ingest_f
             ),
             mode=settings.mode,
             llm_configured=(
-                pipeline.answer_chain is not None if pipeline is not None else settings.llm_configured
+                (pipeline.answer_chain is not None if pipeline is not None else settings.llm_configured)
+                or request.app.state.llm_store.has_any()
             ),
             vector_store=settings.vector_store,
             llm_protocol=settings.llm_protocol,
@@ -777,14 +799,22 @@ def create_app(pipeline_factory=None, settings: Settings | None = None, ingest_f
             took_ms=round((time.perf_counter() - start) * 1000, 1),
         )
 
-    def _get_chat_for_request(request: Request, kb_id: str | None, session_id: str | None = None) -> tuple[KnowledgeBase, RAGPipeline, ChatService]:
+    def _get_chat_for_request(
+        request: Request,
+        kb_id: str | None,
+        session_id: str | None = None,
+        model_id: str | None = None,
+    ) -> tuple[KnowledgeBase, RAGPipeline, ChatService]:
         # 已有会话优先从会话行推断所属库，避免多轮追问跨库漂移
         inferred_kb = kb_id
         if session_id and not inferred_kb:
             inferred_kb = request.app.state.chat_store.get_kb_id(session_id)
         target_kb = _resolve_kb(request, inferred_kb)
         pipeline = _kb_pipeline(request, target_kb)
-        service = request.app.state.registry.get_chat(target_kb)
+        try:
+            service = request.app.state.registry.get_chat(target_kb, model_id=model_id)
+        except LLMModelNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
         if service is None:
             raise HTTPException(status_code=503, detail=LLM_MISSING_MESSAGE)
         return target_kb, pipeline, service
@@ -793,7 +823,7 @@ def create_app(pipeline_factory=None, settings: Settings | None = None, ingest_f
     def chat(body: ChatRequest, request: Request, kb: str | None = Query(None, description="可选，知识库 ID")):
         """多轮对话：Agent 按需调用知识库工具（检索 / 列书目）后回答；session_id 相同的请求共享历史，同会话的请求串行处理。"""
         request.app.state.chat_requests.increment()
-        target_kb, pipeline, service = _get_chat_for_request(request, kb, body.session_id)
+        target_kb, pipeline, service = _get_chat_for_request(request, kb, body.session_id, model_id=body.model_id)
         sources = _check_sources(pipeline, body.sources)
         session_id = body.session_id or uuid.uuid4().hex
         start = time.perf_counter()
@@ -815,7 +845,7 @@ def create_app(pipeline_factory=None, settings: Settings | None = None, ingest_f
     def chat_stream(body: ChatRequest, request: Request, kb: str | None = Query(None, description="可选，知识库 ID")):
         """同 /chat，但以 Server-Sent Events 流式返回。事件：session、tool_call、token、citations、done、error。"""
         request.app.state.chat_requests.increment()
-        target_kb, pipeline, service = _get_chat_for_request(request, kb, body.session_id)
+        target_kb, pipeline, service = _get_chat_for_request(request, kb, body.session_id, model_id=body.model_id)
         sources = _check_sources(pipeline, body.sources)
         session_id = body.session_id or uuid.uuid4().hex
         request.state.log_extra = f" kb={target_kb.id} session={session_id}" + _sources_log(sources)
@@ -1249,6 +1279,217 @@ def create_app(pipeline_factory=None, settings: Settings | None = None, ingest_f
             raise HTTPException(status_code=404, detail=f"没有这份报告：{report_id}")
         return ReportDeleteResponse(deleted=True)
 
+    # ------------------------------------------------------------------ 系统配置与多对话模型
+
+    def _record_to_llm_info(rec: LLMModelRecord) -> LLMModelInfo:
+        return LLMModelInfo(
+            id=rec.id,
+            name=rec.name,
+            source="db",
+            protocol=rec.protocol,  # type: ignore[arg-type]
+            base_url=rec.base_url,
+            model=rec.model,
+            has_api_key=bool(rec.api_key),
+            api_key_hint=rec.api_key_hint,
+            temperature=rec.temperature,
+            max_tokens=rec.max_tokens,
+            timeout=rec.timeout,
+            is_default=rec.is_default,
+            created_at=rec.created_at,
+            updated_at=rec.updated_at,
+        )
+
+    def _list_all_llm_models(request: Request) -> tuple[list[LLMModelInfo], str | None]:
+        llm_store: LLMModelStore = request.app.state.llm_store
+        db_records = llm_store.list()
+        has_db_default = any(rec.is_default for rec in db_records)
+        items: list[LLMModelInfo] = [_record_to_llm_info(rec) for rec in db_records]
+        active_default_id: str | None = next((rec.id for rec in db_records if rec.is_default), None)
+
+        env_cfg = settings.llm_config("answer")
+        if env_cfg.configured:
+            env_is_default = not has_db_default
+            env_item = LLMModelInfo(
+                id=ENV_MODEL_ID,
+                name=f"环境默认 ({env_cfg.model})",
+                source="env",
+                protocol=env_cfg.protocol,
+                base_url=env_cfg.base_url or "",
+                model=env_cfg.model or "",
+                has_api_key=env_cfg.api_key is not None,
+                api_key_hint=mask_api_key(env_cfg.api_key.get_secret_value() if env_cfg.api_key else None),
+                temperature=env_cfg.temperature,
+                max_tokens=env_cfg.max_tokens,
+                timeout=env_cfg.timeout,
+                is_default=env_is_default,
+            )
+            if env_is_default:
+                items.insert(0, env_item)
+                active_default_id = ENV_MODEL_ID
+            else:
+                items.append(env_item)
+        elif active_default_id is None and items:
+            active_default_id = items[0].id
+        return items, active_default_id
+
+    @app.get("/system/config", response_model=SystemConfigResponse, responses=error_models)
+    def get_system_config(request: Request):
+        """系统级配置总览：多对话模型列表、Embedding/Reranker 模型状态、向量库与全局默认检索参数。"""
+        items, active_default_id = _list_all_llm_models(request)
+        default_pipe = request.app.state.registry.get_cached_pipeline(DEFAULT_KB_ID)
+        device = default_pipe.device if (default_pipe is not None and default_pipe.device) else _device_text(settings)
+        return SystemConfigResponse(
+            llm_models=items,
+            active_default_model_id=active_default_id,
+            embedding=ModelInfo(provider=settings.embedding_provider, model=settings.embedding_model),
+            reranker=ModelInfo(
+                provider=settings.reranker_provider,
+                model=None if settings.reranker_provider == "none" else settings.reranker_model,
+            ),
+            vector_store=settings.vector_store,
+            device=device,
+            retrieval_defaults=SystemRetrievalDefaults(
+                mode=settings.mode,
+                rerank_k=settings.rerank_k,
+                min_score=settings.min_score,
+                context_min_score=settings.context_min_score,
+                chat_history_turns=settings.chat_history_turns,
+                agent_max_tool_calls=settings.agent_max_tool_calls,
+            ),
+            auth_required=api_key is not None,
+        )
+
+    @app.get("/llm-models", response_model=LLMModelListResponse, responses=error_models)
+    def list_llm_models(request: Request):
+        """列出所有可用的对话模型（含环境变量默认项与系统配置页新增的模型，不含明文 API Key）。"""
+        items, active_default_id = _list_all_llm_models(request)
+        return LLMModelListResponse(items=items, active_default_id=active_default_id)
+
+    @app.post("/llm-models", status_code=201, response_model=LLMModelInfo, responses=error_models)
+    def create_llm_model(body: LLMModelCreate, request: Request):
+        """新增一个 OpenAI 兼容对话模型配置。"""
+        llm_store: LLMModelStore = request.app.state.llm_store
+        try:
+            rec = llm_store.create(
+                name=body.name,
+                protocol=body.protocol,
+                base_url=body.base_url,
+                api_key=body.api_key,
+                model=body.model,
+                temperature=body.temperature,
+                max_tokens=body.max_tokens,
+                timeout=body.timeout,
+                is_default=body.is_default,
+            )
+        except LLMModelValidationError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except LLMModelConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        if rec.is_default:
+            request.app.state.registry.invalidate_llm(None)
+        return _record_to_llm_info(rec)
+
+    @app.patch("/llm-models/{model_id}", response_model=LLMModelInfo, responses=error_models)
+    def update_llm_model(model_id: str, body: LLMModelUpdate, request: Request):
+        """修改自定义对话模型配置；api_key 留空或不传时保留原密钥。"""
+        llm_store: LLMModelStore = request.app.state.llm_store
+        fields_set = body.model_fields_set
+        try:
+            rec = llm_store.update(
+                model_id,
+                name=body.name if "name" in fields_set else None,
+                protocol=body.protocol if "protocol" in fields_set else None,
+                base_url=body.base_url if "base_url" in fields_set else None,
+                api_key=body.api_key if "api_key" in fields_set else None,
+                model=body.model if "model" in fields_set else None,
+                temperature=body.temperature if "temperature" in fields_set else None,
+                max_tokens=body.max_tokens if "max_tokens" in fields_set else None,
+                timeout=body.timeout if "timeout" in fields_set else None,
+                clear_temperature=("temperature" in fields_set and body.temperature is None),
+                clear_max_tokens=("max_tokens" in fields_set and body.max_tokens is None),
+                clear_timeout=("timeout" in fields_set and body.timeout is None),
+                is_default=body.is_default if "is_default" in fields_set else None,
+            )
+        except LLMModelNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except LLMModelValidationError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except LLMModelConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        request.app.state.registry.invalidate_llm(None if rec.is_default else rec.id)
+        return _record_to_llm_info(rec)
+
+    @app.post("/llm-models/{model_id}/default", response_model=LLMModelListResponse, responses=error_models)
+    def set_default_llm_model(model_id: str, request: Request):
+        """将指定对话模型设为系统默认（传 'env' 恢复使用 .env 配置）。"""
+        llm_store: LLMModelStore = request.app.state.llm_store
+        if model_id == ENV_MODEL_ID and not settings.llm_configured:
+            raise HTTPException(status_code=400, detail=".env 未配置默认大模型，无法设为默认")
+        try:
+            llm_store.set_default(model_id)
+        except LLMModelNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        request.app.state.registry.invalidate_llm(None)
+        items, active_default_id = _list_all_llm_models(request)
+        return LLMModelListResponse(items=items, active_default_id=active_default_id)
+
+    @app.delete("/llm-models/{model_id}", response_model=LLMModelDeleteResponse, responses=error_models)
+    def delete_llm_model(model_id: str, request: Request):
+        """删除自定义对话模型配置（环境变量默认项不可删除）。"""
+        llm_store: LLMModelStore = request.app.state.llm_store
+        try:
+            deleted = llm_store.delete(model_id)
+        except LLMModelValidationError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if not deleted:
+            raise HTTPException(status_code=404, detail=f"未找到对话模型：{model_id}")
+        request.app.state.registry.invalidate_llm(model_id)
+        return LLMModelDeleteResponse(id=model_id, deleted=True)
+
+    @app.post("/llm-models/{model_id}/test", response_model=LLMModelTestResponse, responses=error_models)
+    def test_llm_model(model_id: str, request: Request):
+        """发送一次最小对话请求测试指定模型的连通性（不暴露 API Key）。"""
+        try:
+            _, llm_cfg = request.app.state.registry.resolve_llm_config(model_id)
+        except LLMModelNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        if llm_cfg is None or not llm_cfg.configured:
+            raise HTTPException(status_code=400, detail="模型配置不完整")
+        test_cfg = llm_cfg.__class__(
+            protocol=llm_cfg.protocol,
+            base_url=llm_cfg.base_url,
+            api_key=llm_cfg.api_key,
+            model=llm_cfg.model,
+            temperature=llm_cfg.temperature,
+            max_tokens=32,
+            timeout=min(llm_cfg.timeout, 15.0),
+            max_retries=0,
+        )
+        start = time.perf_counter()
+        try:
+            chat_model = create_chat_model_from_config(test_cfg)
+            if chat_model is None:
+                return LLMModelTestResponse(ok=False, latency_ms=0.0, error="模型配置不完整")
+            msg = chat_model.invoke("请只回复 OK")
+            reply = (getattr(msg, "text", None) or getattr(msg, "content", "") or "").strip()
+            return LLMModelTestResponse(
+                ok=True,
+                latency_ms=round((time.perf_counter() - start) * 1000, 1),
+                reply=reply[:120] or "OK",
+            )
+        except Exception as exc:
+            latency = round((time.perf_counter() - start) * 1000, 1)
+            err_msg = f"{type(exc).__name__}: {str(exc)[:200]}"
+            if llm_cfg.api_key is not None:
+                secret = llm_cfg.api_key.get_secret_value()
+                if secret:
+                    err_msg = err_msg.replace(secret, "***")
+            return LLMModelTestResponse(
+                ok=False,
+                latency_ms=latency,
+                error=err_msg,
+            )
+
     @app.get("/chunks/{chunk_id}/neighbors", response_model=NeighborsResponse, responses=error_models)
     def get_chunk_neighbors(
         chunk_id: str,
@@ -1318,6 +1559,7 @@ def _mount_web(app: FastAPI, dist: Path) -> None:
     for route in (
         "/",
         "/kbs",
+        "/settings",
         "/library",
         "/diagnose",
         "/c/{session_id}",

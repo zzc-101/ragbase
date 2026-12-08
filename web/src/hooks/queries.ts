@@ -1,9 +1,21 @@
 import { useQuery } from '@tanstack/react-query'
-import { getDocuments, getHealth, getReport, listAllSessions, listKnowledgeBases, listQuestions, listReports } from '@/lib/api'
+import {
+  getDocuments,
+  getHealth,
+  getReport,
+  getSystemConfig,
+  listAllSessions,
+  listKnowledgeBases,
+  listLLMModels,
+  listQuestions,
+  listReports,
+} from '@/lib/api'
 import { kbQueryKey, useKB } from './useKB'
 
 export const queryKeys = {
   knowledgeBases: kbQueryKey,
+  systemConfig: ['system-config'] as const,
+  llmModels: ['llm-models'] as const,
   health: (kb?: string) => (kb ? (['health', kb] as const) : (['health'] as const)),
   documents: (kb?: string) => (kb ? (['documents', kb] as const) : (['documents'] as const)),
   sessions: ['sessions'] as const,
@@ -16,6 +28,14 @@ export const queryKeys = {
 
 export function useKnowledgeBases() {
   return useQuery({ queryKey: queryKeys.knowledgeBases, queryFn: listKnowledgeBases })
+}
+
+export function useSystemConfig() {
+  return useQuery({ queryKey: queryKeys.systemConfig, queryFn: getSystemConfig })
+}
+
+export function useLLMModels() {
+  return useQuery({ queryKey: queryKeys.llmModels, queryFn: listLLMModels })
 }
 
 /** 服务状态：每 15 秒轮询一次；失败（服务离线）不重试，交给下一次轮询。 */

@@ -5,6 +5,7 @@ import { SidebarTrigger } from '@/components/AppShell'
 import { Composer } from '@/components/chat/Composer'
 import { EmptyState } from '@/components/chat/EmptyState'
 import { MessageList } from '@/components/chat/MessageList'
+import { ModelSelector } from '@/components/chat/ModelSelector'
 import { SourcesPanel } from '@/components/chat/SourcesPanel'
 import { KBSelector } from '@/components/kb/KBSelector'
 import { Button } from '@/components/ui/button'
@@ -75,6 +76,7 @@ export function ChatPage() {
           <div className="flex min-w-0 items-center gap-1.5">
             <SidebarTrigger />
             <KBSelector mode="chat" />
+            <ModelSelector />
             {title && (
               <>
                 <span className="hidden text-muted-foreground/40 sm:inline" aria-hidden>

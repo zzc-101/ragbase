@@ -9,19 +9,28 @@ from collections.abc import Callable
 from langgraph.checkpoint.sqlite import SqliteSaver
 
 from ragbase.agent.service import ChatService, build_chat_service
-from ragbase.config import Settings
+from ragbase.config import LLMConfig, Settings
 from ragbase.db import Database
 from ragbase.ingest.common import collection_count
 from ragbase.ingest.jobs import BusyLock
 from ragbase.kbs.layout import kb_dir, kb_settings
 from ragbase.kbs.store import KBConflictError, KBStore, KnowledgeBase
+from ragbase.llm.factory import create_chat_model_from_config
+from ragbase.llm.store import ENV_MODEL_ID, LLMModelNotFoundError, LLMModelStore
 from ragbase.retrieval.pipeline import Models, RAGPipeline, build_kb_pipeline, build_models
 from ragbase.vectorstores import create_vector_store
 
 logger = logging.getLogger(__name__)
 
 
-def _invoke_chat_factory(factory, pipeline: RAGPipeline, settings: Settings, db: Database, kb: KnowledgeBase):
+def _invoke_chat_factory(
+    factory,
+    pipeline: RAGPipeline,
+    settings: Settings,
+    db: Database,
+    kb: KnowledgeBase,
+    model_id: str | None = None,
+):
     params = inspect.signature(factory).parameters
     kwargs = {}
     if "db" in params:
@@ -36,6 +45,8 @@ def _invoke_chat_factory(factory, pipeline: RAGPipeline, settings: Settings, db:
         kwargs["kb_system_prompt"] = kb.system_prompt
     if "kb_retrieval_mode" in params:
         kwargs["kb_retrieval_mode"] = kb.retrieval_mode
+    if "model_id" in params:
+        kwargs["model_id"] = model_id
     return factory(pipeline, settings, **kwargs)
 
 
@@ -53,6 +64,7 @@ class KBRegistry:
         db: Database,
         kb_store: KBStore,
         *,
+        llm_store: LLMModelStore | None = None,
         pipeline_factory: Callable | None = None,
         chat_factory: Callable | None = None,
         count_fn: Callable[[Settings], int | None] | None = None,
@@ -60,6 +72,7 @@ class KBRegistry:
         self.settings = settings
         self.db = db
         self.kb_store = kb_store
+        self.llm_store = llm_store
         self._custom_pipeline_factory = pipeline_factory
         self._custom_chat_factory = chat_factory
         self._count_fn = count_fn or collection_count
@@ -68,7 +81,8 @@ class KBRegistry:
         self._models: Models | None = None
         self._models_load_seconds: float = 0.0
         self._pipelines: dict[str, RAGPipeline] = {}
-        self._chats: dict[str, ChatService | None] = {}
+        self._chats: dict[tuple[str, str], ChatService | None] = {}
+        self._llm_instances: dict[str, object] = {}
         self._busy_locks: dict[str, BusyLock] = {}
 
     @property
@@ -150,53 +164,131 @@ class KBRegistry:
         with self._guard:
             return self._pipelines.get(kb_id)
 
-    def get_chat(self, kb: KnowledgeBase) -> ChatService | None:
-        """获取指定知识库的 ChatService（懒加载并缓存）；索引为空或大模型未配置返回 None。"""
+    def resolve_llm_config(self, model_id: str | None = None) -> tuple[str, LLMConfig | None]:
+        """解析目标对话模型配置，返回 (model_key, LLMConfig | None)；显式指定不存在的 model_id 时抛 LLMModelNotFoundError。"""
+        if model_id is not None and model_id.strip():
+            clean = model_id.strip()
+            if clean == ENV_MODEL_ID:
+                cfg = self.settings.llm_config("answer")
+                if not cfg.configured:
+                    raise LLMModelNotFoundError(ENV_MODEL_ID)
+                return ENV_MODEL_ID, cfg
+            if self.llm_store is None:
+                raise LLMModelNotFoundError(clean)
+            record = self.llm_store.require(clean)
+            return record.id, record.to_llm_config(self.settings)
+
+        # 未显式指定：优先库内默认模型 → 其次 .env → 若 .env 也未配则回退库内首个模型
+        if self.llm_store is not None:
+            default_rec = self.llm_store.get_default()
+            if default_rec is not None:
+                return default_rec.id, default_rec.to_llm_config(self.settings)
+        env_cfg = self.settings.llm_config("answer")
+        if env_cfg.configured:
+            return ENV_MODEL_ID, env_cfg
+        if self.llm_store is not None:
+            all_recs = self.llm_store.list()
+            if all_recs:
+                return all_recs[0].id, all_recs[0].to_llm_config(self.settings)
+        return ENV_MODEL_ID, None
+
+    def get_chat(self, kb: KnowledgeBase, *, model_id: str | None = None) -> ChatService | None:
+        """获取指定知识库与对话模型的 ChatService（懒加载并缓存）；索引为空或大模型未配置返回 None。"""
         with self._guard:
-            if kb.id in self._chats:
-                return self._chats[kb.id]
+            if self._custom_chat_factory is not None:
+                if model_id and model_id.strip() and model_id.strip() != ENV_MODEL_ID and self.llm_store is not None:
+                    self.llm_store.require(model_id.strip())
+                resolved_key = (model_id or "").strip() or (
+                    self.llm_store.get_default().id
+                    if (self.llm_store is not None and self.llm_store.get_default() is not None)
+                    else ENV_MODEL_ID
+                )
+                cache_key = (kb.id, resolved_key)
+                if cache_key in self._chats:
+                    return self._chats[cache_key]
+                pipe = self.get_pipeline(kb, allow_empty=False)
+                if pipe is None:
+                    return None
+                kb_cfg = self.settings_for(kb)
+                service = _invoke_chat_factory(
+                    self._custom_chat_factory, pipe, kb_cfg, self.db, kb, model_id=resolved_key
+                )
+                self._chats[cache_key] = service
+                return service
+
+            resolved_key, llm_cfg = self.resolve_llm_config(model_id)
+            cache_key = (kb.id, resolved_key)
+            if cache_key in self._chats:
+                return self._chats[cache_key]
             pipe = self.get_pipeline(kb, allow_empty=False)
-            if pipe is None:
+            if pipe is None or llm_cfg is None:
                 return None
             kb_cfg = self.settings_for(kb)
-            if self._custom_chat_factory is not None:
-                service = _invoke_chat_factory(self._custom_chat_factory, pipe, kb_cfg, self.db, kb)
+            if resolved_key == ENV_MODEL_ID and self._models is not None and self._models.llm is not None:
+                chat_model = self._models.llm
             else:
-                model = self._models.llm if self._models is not None else None
-                service = build_chat_service(
-                    pipe,
-                    kb_cfg,
-                    model=model,
-                    db=self.db,
-                    kb_id=kb.id,
-                    kb_name=kb.name,
-                    kb_description=kb.description,
-                    kb_system_prompt=kb.system_prompt,
-                    kb_retrieval_mode=kb.retrieval_mode,
-                )
-            self._chats[kb.id] = service
+                chat_model = self._llm_instances.get(resolved_key)
+                if chat_model is None:
+                    chat_model = create_chat_model_from_config(llm_cfg)
+                    if chat_model is None:
+                        return None
+                    self._llm_instances[resolved_key] = chat_model
+            service = build_chat_service(
+                pipe,
+                kb_cfg,
+                model=chat_model,
+                db=self.db,
+                kb_id=kb.id,
+                kb_name=kb.name,
+                kb_description=kb.description,
+                kb_system_prompt=kb.system_prompt,
+                kb_retrieval_mode=kb.retrieval_mode,
+            )
+            self._chats[cache_key] = service
             return service
 
     def invalidate_chat(self, kb_id: str) -> None:
-        """知识库名称/描述/阈值变更后重建 ChatService（让新系统提示词生效）。"""
+        """知识库名称/描述/检索参数/提示词变更后重建该库全部模型的 ChatService。"""
         with self._guard:
-            chat = self._chats.pop(kb_id, None)
+            keys = [key for key in self._chats if key[0] == kb_id]
+            chats = [self._chats.pop(key) for key in keys]
+        for chat in chats:
             if chat is not None:
                 try:
                     chat.close()
                 except Exception:
                     logger.exception("关闭旧对话服务失败（kb=%s）", kb_id)
 
+    def invalidate_llm(self, model_id: str | None = None) -> None:
+        """对话模型变更 / 删除后清理对应模型与 ChatService 缓存；model_id 为 None 时清理全部。"""
+        with self._guard:
+            if model_id is None:
+                chats = list(self._chats.values())
+                self._chats.clear()
+                self._llm_instances.clear()
+            else:
+                self._llm_instances.pop(model_id, None)
+                keys = [key for key in self._chats if key[1] == model_id]
+                chats = [self._chats.pop(key) for key in keys]
+        for chat in chats:
+            if chat is not None:
+                try:
+                    chat.close()
+                except Exception:
+                    logger.exception("关闭旧对话服务失败（model=%s）", model_id)
+
     def evict(self, kb_id: str) -> None:
         """关闭并移除指定知识库的缓存流水线与对话服务。"""
         with self._guard:
-            chat = self._chats.pop(kb_id, None)
+            keys = [key for key in self._chats if key[0] == kb_id]
+            chats = [self._chats.pop(key) for key in keys]
             pipe = self._pipelines.pop(kb_id, None)
-        if chat is not None:
-            try:
-                chat.close()
-            except Exception:
-                logger.exception("关闭对话服务失败（kb=%s）", kb_id)
+        for chat in chats:
+            if chat is not None:
+                try:
+                    chat.close()
+                except Exception:
+                    logger.exception("关闭对话服务失败（kb=%s）", kb_id)
         if pipe is not None:
             store = getattr(getattr(pipe, "retriever", None), "store", None)
             if store is not None and hasattr(store, "close"):
@@ -268,6 +360,7 @@ class KBRegistry:
 
     def close(self) -> None:
         with self._guard:
-            kb_ids = list(set(self._pipelines) | set(self._chats))
+            kb_ids = list(set(self._pipelines) | {key[0] for key in self._chats})
+            self._llm_instances.clear()
         for kb_id in kb_ids:
             self.evict(kb_id)

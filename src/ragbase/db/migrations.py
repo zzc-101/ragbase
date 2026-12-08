@@ -91,12 +91,35 @@ def _migration_5_kb_retrieval_and_prompt(conn: sqlite3.Connection) -> None:
     conn.execute("ALTER TABLE knowledge_bases ADD COLUMN system_prompt TEXT")
 
 
+def _migration_6_llm_models(conn: sqlite3.Connection) -> None:
+    """系统级多对话模型配置表（支持在系统配置页管理多个 OpenAI 兼容模型并在对话页切换）。"""
+    conn.execute(
+        """
+        CREATE TABLE llm_models (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL UNIQUE,
+            protocol TEXT NOT NULL DEFAULT 'openai',
+            base_url TEXT NOT NULL,
+            api_key TEXT NOT NULL,
+            model TEXT NOT NULL,
+            temperature REAL,
+            max_tokens INTEGER,
+            timeout REAL,
+            is_default INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+        """
+    )
+
+
 MIGRATIONS: list[Callable[[sqlite3.Connection], None]] = [
     _migration_1_meta,
     _migration_2_chat,
     _migration_3_diagnose,
     _migration_4_knowledge_bases,
     _migration_5_kb_retrieval_and_prompt,
+    _migration_6_llm_models,
 ]
 
 

@@ -91,6 +91,7 @@ class ChatRequest(SourcesField):
         None, pattern=SESSION_ID_PATTERN, description="会话 ID（字母 / 数字 / _ / -，最长 64）；不传则新建并在响应里返回"
     )
     message: str = Field(min_length=1, max_length=2000, description="用户消息（首尾空白会被去掉，不能为空）")
+    model_id: str | None = Field(None, max_length=64, description="可选，指定本次对话使用的模型 ID（默认使用系统默认模型）")
 
 
 class ToolCallInfo(BaseModel):
@@ -461,6 +462,88 @@ class ChunkPreviewResponse(BaseModel):
     duplicate_removed: int
     length_stats: ChunkPreviewLengthStats
     samples: list[ChunkPreviewSample]
+
+
+class LLMModelInfo(BaseModel):
+    id: str
+    name: str
+    source: Literal["env", "db"]
+    protocol: Literal["openai"] = "openai"
+    base_url: str
+    model: str
+    has_api_key: bool = True
+    api_key_hint: str = ""
+    temperature: float | None = None
+    max_tokens: int | None = None
+    timeout: float | None = None
+    is_default: bool = False
+    created_at: str | None = None
+    updated_at: str | None = None
+
+
+class LLMModelListResponse(BaseModel):
+    items: list[LLMModelInfo]
+    active_default_id: str | None = None
+
+
+class LLMModelCreate(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    name: str = Field(min_length=1, max_length=64)
+    protocol: Literal["openai"] = "openai"
+    base_url: str = Field(min_length=1, max_length=500)
+    api_key: str = Field(min_length=1, max_length=500)
+    model: str = Field(min_length=1, max_length=128)
+    temperature: float | None = Field(None, ge=0, le=2)
+    max_tokens: int | None = Field(None, ge=1, le=128000)
+    timeout: float | None = Field(None, ge=1, le=600)
+    is_default: bool = False
+
+
+class LLMModelUpdate(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    name: str | None = Field(None, min_length=1, max_length=64)
+    protocol: Literal["openai"] | None = None
+    base_url: str | None = Field(None, min_length=1, max_length=500)
+    api_key: str | None = Field(None, max_length=500, description="留空或不传表示保留原密钥")
+    model: str | None = Field(None, min_length=1, max_length=128)
+    temperature: float | None = Field(None, ge=0, le=2)
+    max_tokens: int | None = Field(None, ge=1, le=128000)
+    timeout: float | None = Field(None, ge=1, le=600)
+    is_default: bool | None = None
+
+
+class LLMModelDeleteResponse(BaseModel):
+    id: str
+    deleted: bool
+
+
+class LLMModelTestResponse(BaseModel):
+    ok: bool
+    latency_ms: float
+    reply: str | None = None
+    error: str | None = None
+
+
+class SystemRetrievalDefaults(BaseModel):
+    mode: Mode
+    rerank_k: int
+    min_score: float
+    context_min_score: float
+    chat_history_turns: int
+    agent_max_tool_calls: int
+
+
+class SystemConfigResponse(BaseModel):
+    llm_models: list[LLMModelInfo]
+    active_default_model_id: str | None = None
+    embedding: ModelInfo
+    reranker: ModelInfo
+    vector_store: str
+    device: str
+    retrieval_defaults: SystemRetrievalDefaults
+    auth_required: bool
 
 
 class ErrorResponse(BaseModel):

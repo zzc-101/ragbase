@@ -19,19 +19,23 @@ def _check_protocol(config: LLMConfig) -> None:
         raise ValueError(f"不支持的大模型协议 {config.protocol!r}（RAG_LLM_PROTOCOL），目前支持：{'、'.join(SUPPORTED_PROTOCOLS)}")
 
 
+def create_chat_model_from_config(config: LLMConfig) -> BaseChatModel | None:
+    """直接按 LLMConfig 创建聊天模型（供多对话模型切换与连通性测试复用）。"""
+    _check_protocol(config)
+    if not config.configured:
+        return None
+    if config.protocol == "openai":
+        return _create_reasoning_chat_openai(config)
+    raise ValueError(f"未实现的大模型协议：{config.protocol!r}")
+
+
 def create_chat_model(settings: Settings, purpose: LlmPurpose = "answer") -> BaseChatModel | None:
     """按配置创建聊天模型；模型名 / 地址 / 密钥没配齐返回 None（服务仍可只检索）；协议不支持抛 ValueError。
 
     超时与重试由底层客户端处理：llm_timeout 是单次请求超时，llm_max_retries 是超时 / 连接错误 / 429 / 5xx 的
     自动重试次数（指数退避），所以最坏等待约 llm_timeout * (llm_max_retries + 1) 再加退避间隔。
     """
-    config = settings.llm_config(purpose)
-    _check_protocol(config)
-    if not config.configured:
-        return None
-    if config.protocol == "openai":
-        return _create_reasoning_chat_openai(config)
-    raise ValueError(f"未实现的大模型协议：{config.protocol!r}")  # SUPPORTED_PROTOCOLS 与上面的分支不同步时才会到这
+    return create_chat_model_from_config(settings.llm_config(purpose))
 
 
 def _extract_raw_reasoning(mapping: dict | None) -> str:

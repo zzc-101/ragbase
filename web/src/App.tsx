@@ -11,6 +11,7 @@ import { KBSettingsPage } from '@/pages/KBSettingsPage'
 import { KBsPage } from '@/pages/KBsPage'
 import { LibraryPage } from '@/pages/LibraryPage'
 import { SearchPage } from '@/pages/SearchPage'
+import { SystemSettingsPage } from '@/pages/SystemSettingsPage'
 
 function LegacyRedirect({ suffix = '' }: { suffix?: string }) {
   const { basePath } = useKB()
@@ -32,6 +33,7 @@ export default function App() {
             <Route element={<AppShell />}>
               <Route index element={<LegacyRedirect />} />
               <Route path="kbs" element={<KBsPage />} />
+              <Route path="settings" element={<SystemSettingsPage />} />
               <Route path="library" element={<LegacyRedirect suffix="/library" />} />
               <Route path="diagnose" element={<LegacyRedirect suffix="/diagnose" />} />
               <Route path="c/:sessionId" element={<LegacySessionRedirect />} />

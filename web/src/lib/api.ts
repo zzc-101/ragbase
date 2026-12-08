@@ -119,6 +119,7 @@ export interface ChatRequest {
   session_id?: string
   message: string
   sources?: string[]
+  model_id?: string
 }
 
 // ---- 评测题集
@@ -411,6 +412,79 @@ export interface NeighborsResponse {
   chunks: NeighborChunk[]
 }
 
+export interface LLMModelInfo {
+  id: string
+  name: string
+  source: 'env' | 'db'
+  protocol: 'openai'
+  base_url: string
+  model: string
+  has_api_key: boolean
+  api_key_hint: string
+  temperature: number | null
+  max_tokens: number | null
+  timeout: number | null
+  is_default: boolean
+  created_at: string | null
+  updated_at: string | null
+}
+
+export interface LLMModelListResponse {
+  items: LLMModelInfo[]
+  active_default_id: string | null
+}
+
+export interface LLMModelCreate {
+  name: string
+  protocol?: 'openai'
+  base_url: string
+  api_key: string
+  model: string
+  temperature?: number | null
+  max_tokens?: number | null
+  timeout?: number | null
+  is_default?: boolean
+}
+
+export interface LLMModelUpdate {
+  name?: string
+  protocol?: 'openai'
+  base_url?: string
+  api_key?: string
+  model?: string
+  temperature?: number | null
+  max_tokens?: number | null
+  timeout?: number | null
+  is_default?: boolean
+}
+
+export interface LLMModelTestResponse {
+  ok: boolean
+  latency_ms: number
+  reply?: string | null
+  error?: string | null
+}
+
+export interface SystemRetrievalDefaults {
+  mode: RetrievalMode
+  rerank_k: number
+  min_score: number
+  context_min_score: number
+  chat_history_turns: number
+  agent_max_tool_calls: number
+}
+
+export interface SystemConfigResponse {
+  llm_models: LLMModelInfo[]
+  active_default_model_id: string | null
+  embedding: ModelInfo
+  reranker: ModelInfo
+  vector_store: string
+  device: string
+  retrieval_defaults: SystemRetrievalDefaults
+  auth_required: boolean
+}
+
 // ---------------------------------------------------------------- 错误
 /** 统一错误：HTTP 错误带后端的 {error, detail}；网络失败 status 为 0、code 为 "network"。 */
 export class ApiError extends Error {
@@ -529,6 +603,25 @@ export const rebuildKnowledgeBase = (id: string) =>
 
 export const previewChunks = (id: string, body: ChunkPreviewRequest) =>
   request<ChunkPreviewResponse>(`/knowledge-bases/${encodeURIComponent(id)}/chunk-preview`, jsonInit('POST', body))
+
+export const getSystemConfig = () => request<SystemConfigResponse>('/system/config')
+
+export const listLLMModels = () => request<LLMModelListResponse>('/llm-models')
+
+export const createLLMModel = (body: LLMModelCreate) =>
+  request<LLMModelInfo>('/llm-models', jsonInit('POST', body))
+
+export const updateLLMModel = (id: string, body: LLMModelUpdate) =>
+  request<LLMModelInfo>(`/llm-models/${encodeURIComponent(id)}`, jsonInit('PATCH', body))
+
+export const setDefaultLLMModel = (id: string) =>
+  request<LLMModelListResponse>(`/llm-models/${encodeURIComponent(id)}/default`, jsonInit('POST'))
+
+export const deleteLLMModel = (id: string) =>
+  request<{ id: string; deleted: boolean }>(`/llm-models/${encodeURIComponent(id)}`, jsonInit('DELETE'))
+
+export const testLLMModel = (id: string) =>
+  request<LLMModelTestResponse>(`/llm-models/${encodeURIComponent(id)}/test`, jsonInit('POST'))
 
 // ---------------------------------------------------------------- 接口
 /** 启用鉴权后，没有有效密钥时 /health 只返回 {status, auth_required}：此时上报给鉴权 store（弹出输入框）并抛 401。 */
