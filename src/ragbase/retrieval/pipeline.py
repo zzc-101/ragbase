@@ -78,6 +78,18 @@ def is_timeout_error(exc: BaseException | None) -> bool:
 
 
 @dataclass
+class Models:
+    """进程内共享的模型对象：所有知识库共用同一份本地/云端 embedding、reranker、LLM 与推理锁。"""
+
+    embeddings: object
+    reranker: object
+    answer_chain: object
+    llm: BaseChatModel | None
+    device: str = ""
+    lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+
+
+@dataclass
 class RAGPipeline:
     retriever: object
     reranker: object  # rerank_with_scores(query, docs, top_k) -> [(index, score)]：本地 / 云端 / 不精排（score 为 None）
@@ -101,6 +113,68 @@ def build_answer_chain(llm):
     )
 
 
+def build_models(settings: Settings | None = None, device: str | None = None) -> Models:
+    """加载全进程共享的 embedding / reranker / LLM（不绑定具体知识库与向量库集合）。"""
+    settings = settings or get_settings()
+    start = time.perf_counter()
+    resolved_device = resolve_local_device(settings, device)  # 全云端为 "cloud"，不导入 torch
+    embeddings = create_embeddings(settings, device=resolved_device)
+    reranker = create_reranker(settings, device=resolved_device)
+    logger.info(
+        "模型就绪：embedding %s/%s，reranker %s%s（设备 %s），用时 %.1fs",
+        settings.embedding_provider, settings.embedding_model,
+        settings.reranker_provider, f"/{settings.reranker_model}" if settings.reranker_provider != "none" else "",
+        resolved_device, time.perf_counter() - start,
+    )
+    if settings.reranker_provider == "none":
+        logger.warning("未启用精排：不会按相关度拒答（RAG_RERANKER_PROVIDER=none，片段保持召回顺序，rerank_score 为空）")
+    llm = create_chat_model(settings)
+    if llm is None:
+        logger.warning(
+            "大模型未配置（RAG_LLM_MODEL / RAG_LLM_API_KEY / RAG_LLM_BASE_URL，旧的 ARK_* 变量同样有效），只能检索不能生成回答"
+        )
+    return Models(
+        embeddings=embeddings,
+        reranker=reranker,
+        answer_chain=build_answer_chain(llm) if llm is not None else None,
+        llm=llm,
+        device=resolved_device,
+    )
+
+
+def build_kb_pipeline(
+    models: Models,
+    settings: Settings,
+    retrieve_k: int | None = None,
+    mode: str | None = None,
+    per_route_k: int | None = None,
+    build_bm25: bool | None = None,
+) -> RAGPipeline:
+    """复用共享 Models，为单个知识库构建独立的 VectorStore + HybridRetriever 流水线。"""
+    retrieve_k = retrieve_k or settings.retrieve_k
+    per_route_k = per_route_k or settings.per_route_k
+    mode = mode or settings.mode
+    store = create_vector_store(settings)
+    ensure_index_compatible(settings, store)
+    retriever = HybridRetriever(
+        store,
+        models.embeddings,
+        mode=mode,
+        per_route_k=per_route_k,
+        final_k=retrieve_k,
+        build_bm25=build_bm25,
+        cache_dir=settings.cache_dir,
+    )
+    return RAGPipeline(
+        retriever=retriever,
+        reranker=models.reranker,
+        answer_chain=models.answer_chain,
+        embeddings=models.embeddings,
+        device=models.device,
+        lock=models.lock,
+    )
+
+
 def build_pipeline(
     retrieve_k: int | None = None,
     mode: str | None = None,
@@ -109,57 +183,28 @@ def build_pipeline(
     build_bm25: bool | None = None,
     settings: Settings | None = None,
 ) -> tuple[RAGPipeline, BaseChatModel | None]:
-    """加载 embedding / reranker（本地缓存或云端 API，见 ragbase.models.factory），并构建检索、精排和生成组件。
-
-    未显式传入的参数取自 settings（默认 get_settings()）：召回数、每路召回数、默认模式、设备、回答模型。
-    索引的 embedding 签名与当前配置不一致时抛 IndexMismatchError（先于加载模型）；全云端配置时本项目自身的代码不导入 torch。
-    mode: vector（仅向量）/ bm25（仅关键词）/ hybrid（两路 RRF 融合）。
-    build_bm25: 是否构建 BM25 索引，默认 mode != vector 时构建；API 服务要按请求切换模式，传 True。
-    回答模型未配置齐全时 answer_chain / llm 为 None，仍可检索。
-    """
+    """加载 embedding / reranker（本地缓存或云端 API，见 ragbase.models.factory），并构建检索、精排和生成组件。"""
     settings = settings or get_settings()
-    retrieve_k = retrieve_k or settings.retrieve_k
-    per_route_k = per_route_k or settings.per_route_k
-    mode = mode or settings.mode
     store = create_vector_store(settings)
     ensure_index_compatible(settings, store)  # embedding 配置与索引不一致时在这里拒绝，不去加载模型
-
-    # Transformers 并行初始化两个同系列 Qwen 模型时存在偶发 meta tensor 竞态，
-    # 因此这里顺序加载；local_files_only 快路径已把冷启动压缩到数秒。
-    start = time.perf_counter()
-    device = resolve_local_device(settings, device)  # 全云端为 "cloud"，不导入 torch
-    embeddings = create_embeddings(settings, device=device)
-    reranker = create_reranker(settings, device=device)
-    logger.info(
-        "模型就绪：embedding %s/%s，reranker %s%s（设备 %s），用时 %.1fs",
-        settings.embedding_provider, settings.embedding_model,
-        settings.reranker_provider, f"/{settings.reranker_model}" if settings.reranker_provider != "none" else "",
-        device, time.perf_counter() - start,
-    )
-    if settings.reranker_provider == "none":
-        logger.warning("未启用精排：不会按相关度拒答（RAG_RERANKER_PROVIDER=none，片段保持召回顺序，rerank_score 为空）")
+    models = build_models(settings, device=device)
     retriever = HybridRetriever(
         store,
-        embeddings,
-        mode=mode,
-        per_route_k=per_route_k,
-        final_k=retrieve_k,
+        models.embeddings,
+        mode=mode or settings.mode,
+        per_route_k=per_route_k or settings.per_route_k,
+        final_k=retrieve_k or settings.retrieve_k,
         build_bm25=build_bm25,
         cache_dir=settings.cache_dir,
     )
-
-    llm = create_chat_model(settings)  # 协议不支持时在这里（服务启动阶段）抛 ValueError
-    if llm is None:
-        logger.warning(
-            "大模型未配置（RAG_LLM_MODEL / RAG_LLM_API_KEY / RAG_LLM_BASE_URL，旧的 ARK_* 变量同样有效），只能检索不能生成回答"
-        )
     return RAGPipeline(
         retriever=retriever,
-        reranker=reranker,
-        answer_chain=build_answer_chain(llm) if llm is not None else None,
-        embeddings=embeddings,
-        device=device,
-    ), llm
+        reranker=models.reranker,
+        answer_chain=models.answer_chain,
+        embeddings=models.embeddings,
+        device=models.device,
+        lock=models.lock,
+    ), models.llm
 
 
 def format_docs(docs) -> str:

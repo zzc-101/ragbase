@@ -112,7 +112,7 @@ def _row_dict(row: sqlite3.Row) -> dict:
     return {name: row[name] for name in COLUMNS}
 
 
-def _import_in(conn: sqlite3.Connection, items: object, mode: str) -> dict:
+def _import_in(conn: sqlite3.Connection, items: object, mode: str, kb_id: str = "default") -> dict:
     """在调用方已开启的事务里校验并写入题目；校验失败抛 QuestionValidationError，此时尚未写入任何数据。"""
     if mode not in ("append", "replace"):
         raise ValueError(f"mode 只能是 append 或 replace，收到 {mode!r}")
@@ -145,10 +145,9 @@ def _import_in(conn: sqlite3.Connection, items: object, mode: str) -> dict:
         raise QuestionValidationError(errors)
 
     if mode == "replace":
-        conn.execute("DELETE FROM eval_questions")
-        existing: set[int] = set()
-    else:
-        existing = {row[0] for row in conn.execute("SELECT id FROM eval_questions")}
+        conn.execute("DELETE FROM eval_questions WHERE kb_id = ?", (kb_id,))
+    # id 是全局主键：跨库也不能冲突，因此检查全表已有 id
+    existing = {row[0] for row in conn.execute("SELECT id FROM eval_questions")}
     # 新分配的 id 一律排在“已有 id 与文件里出现的 id”之后，不会与任何一个冲突
     next_id = max(existing | set(first_seen), default=0) + 1
     now = _now()
@@ -160,28 +159,40 @@ def _import_in(conn: sqlite3.Connection, items: object, mode: str) -> dict:
                 reassigned.append([item_id, new_id])
             item_id = new_id
         conn.execute(
-            "INSERT INTO eval_questions (id, question, reference, difficulty, type, source_topic, created_at, updated_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            (item_id, fields["question"], fields["reference"], fields["difficulty"], fields["type"],
+            "INSERT INTO eval_questions (id, kb_id, question, reference, difficulty, type, source_topic, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (item_id, kb_id, fields["question"], fields["reference"], fields["difficulty"], fields["type"],
              fields["source_topic"], now, now),
         )
     return {"imported": len(parsed), "reassigned": reassigned}
 
 
 class QuestionStore:
-    """评测题集的读写（单个题集）。写操作各自一个事务；多线程可共用同一个 Database。"""
+    """评测题集的读写（按 kb_id 隔离）。写操作各自一个事务；多线程可共用同一个 Database。"""
 
     def __init__(self, db: "Database"):
         self._db = db
 
-    def list(self) -> list[dict]:
-        return [_row_dict(row) for row in self._db.query(f"SELECT {', '.join(COLUMNS)} FROM eval_questions ORDER BY id")]
+    def list(self, kb_id: str | None = None) -> list[dict]:
+        if kb_id is not None:
+            rows = self._db.query(
+                f"SELECT {', '.join(COLUMNS)} FROM eval_questions WHERE kb_id = ? ORDER BY id", (kb_id,)
+            )
+        else:
+            rows = self._db.query(f"SELECT {', '.join(COLUMNS)} FROM eval_questions ORDER BY id")
+        return [_row_dict(row) for row in rows]
 
-    def get(self, question_id: int) -> dict | None:
-        rows = self._db.query(f"SELECT {', '.join(COLUMNS)} FROM eval_questions WHERE id = ?", (question_id,))
+    def get(self, question_id: int, kb_id: str | None = None) -> dict | None:
+        if kb_id is not None:
+            rows = self._db.query(
+                f"SELECT {', '.join(COLUMNS)} FROM eval_questions WHERE id = ? AND kb_id = ?",
+                (question_id, kb_id),
+            )
+        else:
+            rows = self._db.query(f"SELECT {', '.join(COLUMNS)} FROM eval_questions WHERE id = ?", (question_id,))
         return _row_dict(rows[0]) if rows else None
 
-    def create(self, data: dict) -> dict:
+    def create(self, data: dict, kb_id: str = "default") -> dict:
         """新增一道题，id 自动分配（data 里的 id 被忽略）；字段校验失败抛 QuestionValidationError。"""
         if not isinstance(data, dict):
             raise QuestionValidationError([{"index": None, "field": None, "message": f"应是 JSON 对象（实际是 {_type_name(data)}）"}])
@@ -192,14 +203,14 @@ class QuestionStore:
         with self._db.transaction() as conn:
             new_id = conn.execute("SELECT COALESCE(MAX(id), 0) + 1 FROM eval_questions").fetchone()[0]
             conn.execute(
-                "INSERT INTO eval_questions (id, question, reference, difficulty, type, source_topic, created_at, updated_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (new_id, fields["question"], fields["reference"], fields["difficulty"], fields["type"],
+                "INSERT INTO eval_questions (id, kb_id, question, reference, difficulty, type, source_topic, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (new_id, kb_id, fields["question"], fields["reference"], fields["difficulty"], fields["type"],
                  fields["source_topic"], now, now),
             )
         return {"id": new_id, **fields, "created_at": now, "updated_at": now}
 
-    def update(self, question_id: int, data: dict) -> dict | None:
+    def update(self, question_id: int, data: dict, kb_id: str | None = None) -> dict | None:
         """只改传入的字段（传 null 清空可选字段）；题目不存在返回 None，校验失败抛 QuestionValidationError。"""
         if not isinstance(data, dict):
             raise QuestionValidationError([{"index": None, "field": None, "message": f"应是 JSON 对象（实际是 {_type_name(data)}）"}])
@@ -207,7 +218,13 @@ class QuestionStore:
         if errors:
             raise QuestionValidationError(errors)
         with self._db.transaction() as conn:
-            if conn.execute("SELECT 1 FROM eval_questions WHERE id = ?", (question_id,)).fetchone() is None:
+            if kb_id is not None:
+                found = conn.execute(
+                    "SELECT 1 FROM eval_questions WHERE id = ? AND kb_id = ?", (question_id, kb_id)
+                ).fetchone()
+            else:
+                found = conn.execute("SELECT 1 FROM eval_questions WHERE id = ?", (question_id,)).fetchone()
+            if found is None:
                 return None
             if fields:
                 assignments = ", ".join(f"{name} = ?" for name in fields)
@@ -215,29 +232,29 @@ class QuestionStore:
                     f"UPDATE eval_questions SET {assignments}, updated_at = ? WHERE id = ?",
                     (*fields.values(), _now(), question_id),
                 )
-        return self.get(question_id)
+        return self.get(question_id, kb_id=kb_id)
 
-    def delete(self, question_id: int) -> bool:
+    def delete(self, question_id: int, kb_id: str | None = None) -> bool:
         with self._db.transaction() as conn:
+            if kb_id is not None:
+                return conn.execute(
+                    "DELETE FROM eval_questions WHERE id = ? AND kb_id = ?", (question_id, kb_id)
+                ).rowcount > 0
             return conn.execute("DELETE FROM eval_questions WHERE id = ?", (question_id,)).rowcount > 0
 
-    def import_items(self, items: object, mode: Literal["append", "replace"]) -> dict:
-        """批量导入。返回 {"imported": 条数, "reassigned": [[旧 id, 新 id], …]}。
-
-        append：已存在的 id 冲突时改用新 id（记在 reassigned 里）；replace：先清空，再按文件里的 id 写入。
-        没写 id 的题自动分配。校验与写入在同一个事务里：校验失败抛 QuestionValidationError，库保持原样。
-        """
+    def import_items(self, items: object, mode: Literal["append", "replace"], kb_id: str = "default") -> dict:
+        """批量导入。返回 {"imported": 条数, "reassigned": [[旧 id, 新 id], …]}。"""
         with self._db.transaction() as conn:
-            return _import_in(conn, items, mode)
+            return _import_in(conn, items, mode, kb_id=kb_id)
 
-    def export(self) -> list[dict]:
+    def export(self, kb_id: str | None = None) -> list[dict]:
         """导出为与 eval_questions.json 同格式的列表：reference 与 answer_keyword 写同一个值，旧版 eval 也能读。"""
         return [
             {
                 "id": q["id"], "question": q["question"], "reference": q["reference"], "answer_keyword": q["reference"],
                 "source_topic": q["source_topic"], "difficulty": q["difficulty"], "type": q["type"],
             }
-            for q in self.list()
+            for q in self.list(kb_id=kb_id)
         ]
 
 

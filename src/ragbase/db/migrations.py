@@ -54,10 +54,41 @@ def _migration_3_diagnose(conn: sqlite3.Connection) -> None:
     )
 
 
+def _migration_4_knowledge_bases(conn: sqlite3.Connection) -> None:
+    """多知识库与库级切片参数：新增 knowledge_bases 表，并在会话、题集、体检报告上增加 kb_id 列。"""
+    conn.execute(
+        "CREATE TABLE knowledge_bases ("
+        "id TEXT PRIMARY KEY, "
+        "name TEXT NOT NULL UNIQUE, "
+        "description TEXT NOT NULL DEFAULT '', "
+        "collection TEXT NOT NULL, "
+        "chunk_size INTEGER NOT NULL DEFAULT 500, "
+        "chunk_overlap INTEGER NOT NULL DEFAULT 50, "
+        "min_score REAL, "
+        "context_min_score REAL, "
+        "status TEXT NOT NULL DEFAULT 'ready' CHECK (status IN ('ready', 'rebuilding', 'error')), "
+        "last_error TEXT, "
+        "created_at TEXT NOT NULL, "
+        "updated_at TEXT NOT NULL)"
+    )
+    conn.execute(
+        "INSERT INTO knowledge_bases "
+        "(id, name, description, collection, chunk_size, chunk_overlap, status, created_at, updated_at) "
+        "VALUES ('default', '默认知识库', '', 'rag', 500, 50, 'ready', datetime('now'), datetime('now'))"
+    )
+    conn.execute("ALTER TABLE chat_sessions ADD COLUMN kb_id TEXT NOT NULL DEFAULT 'default'")
+    conn.execute("ALTER TABLE eval_questions ADD COLUMN kb_id TEXT NOT NULL DEFAULT 'default'")
+    conn.execute("ALTER TABLE diagnose_reports ADD COLUMN kb_id TEXT NOT NULL DEFAULT 'default'")
+    conn.execute("CREATE INDEX idx_chat_sessions_kb ON chat_sessions (kb_id, updated_at DESC)")
+    conn.execute("CREATE INDEX idx_eval_questions_kb ON eval_questions (kb_id)")
+    conn.execute("CREATE INDEX idx_diagnose_reports_kb ON diagnose_reports (kb_id, created_at DESC)")
+
+
 MIGRATIONS: list[Callable[[sqlite3.Connection], None]] = [
     _migration_1_meta,
     _migration_2_chat,
     _migration_3_diagnose,
+    _migration_4_knowledge_bases,
 ]
 
 

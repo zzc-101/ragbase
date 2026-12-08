@@ -1,9 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
-import { ApiError, getJob, startIngest, uploadDocument, type Job } from '@/lib/api'
+import { ApiError, getJob, rebuildKnowledgeBase, startIngest, uploadDocument, type Job } from '@/lib/api'
 import { safeStorage } from '@/lib/storage'
 import { queryKeys } from './queries'
+import { useKB } from './useKB'
 
 const ACTIVE_JOB_KEY = 'rag-active-job'
 const NOTIFIED_JOB_KEY = 'rag-notified-job'
@@ -23,13 +24,22 @@ function conflictToast(error: unknown) {
 /** 入库任务：记住当前任务 ID（sessionStorage，刷新后继续显示）、约 1.5 秒轮询到结束、结束时提示并刷新书目与状态。 */
 export function useIngestJob() {
   const queryClient = useQueryClient()
-  const [jobId, setJobIdState] = useState<string | null>(() => safeStorage.get('session', ACTIVE_JOB_KEY))
+  const { kbId } = useKB()
+  const storageKey = `${ACTIVE_JOB_KEY}:${kbId}`
+  const [jobId, setJobIdState] = useState<string | null>(() => safeStorage.get('session', storageKey))
   const [uploadProgress, setUploadProgress] = useState<number | null>(null)
 
-  const setJobId = useCallback((id: string | null) => {
-    setJobIdState(id)
-    safeStorage.set('session', ACTIVE_JOB_KEY, id)
-  }, [])
+  useEffect(() => {
+    setJobIdState(safeStorage.get('session', `${ACTIVE_JOB_KEY}:${kbId}`))
+  }, [kbId])
+
+  const setJobId = useCallback(
+    (id: string | null) => {
+      setJobIdState(id)
+      safeStorage.set('session', `${ACTIVE_JOB_KEY}:${kbId}`, id)
+    },
+    [kbId],
+  )
 
   const job = useQuery({
     queryKey: queryKeys.job(jobId ?? ''),
@@ -52,8 +62,9 @@ export function useIngestJob() {
     const terminal = data.status === 'succeeded' || data.status === 'failed'
     if (terminal && lastStatus.current !== data.status + data.job_id) {
       lastStatus.current = data.status + data.job_id
-      void queryClient.invalidateQueries({ queryKey: queryKeys.documents })
-      void queryClient.invalidateQueries({ queryKey: queryKeys.health })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.documents(kbId) })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.health(kbId) })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.knowledgeBases })
       if (safeStorage.get('session', NOTIFIED_JOB_KEY) !== data.job_id) {
         safeStorage.set('session', NOTIFIED_JOB_KEY, data.job_id)
         if (data.status === 'succeeded') {
@@ -63,7 +74,7 @@ export function useIngestJob() {
         }
       }
     }
-  }, [job.data, queryClient])
+  }, [job.data, queryClient, kbId])
 
   const track = useCallback(
     (started: Job) => {
@@ -74,15 +85,25 @@ export function useIngestJob() {
   )
 
   const rescan = useMutation({
-    mutationFn: startIngest,
+    mutationFn: () => startIngest(kbId),
     onSuccess: track,
+    onError: conflictToast,
+  })
+
+  const rebuild = useMutation({
+    mutationFn: () => rebuildKnowledgeBase(kbId),
+    onSuccess: (started) => {
+      toast.info('已开始重建索引', { description: '重建期间当前知识库不可查询，其他知识库不受影响。' })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.knowledgeBases })
+      track(started)
+    },
     onError: conflictToast,
   })
 
   const upload = useMutation({
     mutationFn: (file: File) => {
       setUploadProgress(0)
-      return uploadDocument(file, setUploadProgress)
+      return uploadDocument(file, setUploadProgress, kbId)
     },
     onSuccess: (result) => {
       toast.success(`已上传 ${result.filename}`, { description: '正在入库…' })
@@ -97,8 +118,9 @@ export function useIngestJob() {
     jobId,
     dismiss: () => setJobId(null),
     rescan,
+    rebuild,
     upload,
     uploadProgress,
-    busy: isActive(job.data) || rescan.isPending || upload.isPending,
+    busy: isActive(job.data) || rescan.isPending || rebuild.isPending || upload.isPending,
   }
 }

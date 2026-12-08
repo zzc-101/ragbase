@@ -143,10 +143,27 @@ def format_fragment(number: int, doc: Document) -> str:
     return f"{label}\n内容：{doc.page_content}"
 
 
-def build_tools(pipeline: RAGPipeline, settings: Settings) -> list:
+def _search_description(kb_name: str | None = None, kb_description: str = "") -> str:
+    if not kb_name:
+        return SEARCH_DESCRIPTION
+    scope = f"「{kb_name}」" + (f"（{kb_description}）" if kb_description else "")
+    return (
+        f"检索知识库{scope}中的文档。凡是涉及知识库内容的问题，都必须先调用本工具再回答。\n\n"
+        "参数 query 必须是一个自包含的完整问题：把对话里的代词和省略补全，不要依赖上下文；一次只问一个方面，多方面的问题可分多次调用。\n"
+        "参数 sources（可选）是书名列表，只在这些文档里检索；不确定文件名时先调用 list_documents。\n\n"
+        "返回若干带编号的片段，格式为“[编号] 来源：《书名》> 章节路径（第N页）”加“内容：……”。回答时用 [编号] 标注依据。"
+    )
+
+
+def build_tools(
+    pipeline: RAGPipeline,
+    settings: Settings,
+    kb_name: str | None = None,
+    kb_description: str = "",
+) -> list:
     """用给定的检索流水线构建工具；流水线在服务运行期间不变，所以闭包捕获即可。"""
 
-    @tool("search_knowledge", description=SEARCH_DESCRIPTION)
+    @tool("search_knowledge", description=_search_description(kb_name, kb_description))
     def search_knowledge(query: str, runtime: ToolRuntime[ChatContext], sources: list[str] | None = None) -> str:
         query = (query or "").strip()[:MAX_QUERY_CHARS]
         if not query:

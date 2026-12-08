@@ -49,6 +49,24 @@ SYSTEM_PROMPT = """你是知识库问答助手，知识库收录了《系统架�
 6. 寒暄、问候、关于你自己的问题可以直接回答，不需要调用工具。
 7. 回答简洁，直接给结论和依据。"""
 
+def make_system_prompt(kb_name: str | None = None, kb_description: str = "") -> str:
+    if not kb_name:
+        return SYSTEM_PROMPT
+    intro = f"你是知识库「{kb_name}」的问答助手。"
+    if kb_description:
+        intro += f"知识库简介：{kb_description}。"
+    return f"""{intro}
+
+规则：
+1. 用户的问题涉及知识库里的专业内容（概念、方法、公式、流程、细节等）时，必须先调用 search_knowledge 检索，再回答。
+2. 调用 search_knowledge 时，query 必须是自包含的完整问题：结合对话历史补全代词和省略，不要直接照抄“它”“那个”“上面说的”这类说法。
+3. 只能依据工具返回的片段回答，不要补充片段里没有的事实、数据或常识；片段只覆盖问题的一部分时，只回答有依据的部分，并说明其余部分知识库里没有。
+4. 在引用了某个片段的句子末尾用 [编号] 标注，编号取自工具返回的 [n]。编号在整个对话内都有效：可以沿用本对话里更早的工具结果中出现过的编号；不要自己编造任何工具结果里没出现过的编号。
+5. 工具表示没有找到可靠的相关内容时，回答“知识库中没有相关内容”，不要编造，也不要换着说法反复检索。
+6. 寒暄、问候、关于你自己的问题可以直接回答，不需要调用工具。
+7. 回答简洁，直接给结论和依据。"""
+
+
 MODEL_LIMIT_MESSAGE = "本轮处理步骤过多，已停止。请把问题拆小一些，或换个问法再试。"
 EMPTY_ANSWER_MESSAGE = "（模型没有给出回答，请重试）"
 
@@ -220,12 +238,13 @@ def prune_checkpoints(checkpointer, thread_id: str) -> None:
 class ChatService:
     """对 agent 的封装：会话管理、回滚与崩溃恢复、同步 / 流式两种调用。线程安全（每个会话内串行）。"""
 
-    def __init__(self, agent, checkpointer, settings: Settings, store: ChatStore, clock=time.time):
+    def __init__(self, agent, checkpointer, settings: Settings, store: ChatStore, clock=time.time, kb_id: str = "default"):
         self.agent = agent
         self.checkpointer = checkpointer
         self.settings = settings
         self.store = store
         self.clock = clock
+        self.kb_id = kb_id
         self.sessions = SessionRegistry(store)
         # 一个循环约 5 个节点（含中间件钩子），默认的 25 步在模型调用上限较大时不够用
         self.recursion_limit = settings.agent_max_model_calls * 8 + 10
@@ -280,7 +299,7 @@ class ChatService:
         """一轮成功结束：更新会话摘要（首轮插入、标题固定；message_count 累计用户消息 + 最终回答），然后清理旧 checkpoint。"""
         turn = _current_turn(messages)
         added = 1 + sum(1 for m in turn if isinstance(m, AIMessage) and not m.tool_calls)
-        self.store.record_turn(session_id, message, added, registry.mark(), self.clock())
+        self.store.record_turn(session_id, message, added, registry.mark(), self.clock(), kb_id=self.kb_id)
         self._prune(session_id)
 
     @staticmethod
@@ -382,9 +401,8 @@ class ChatService:
         return render_history(messages, CitationRegistry(self.store, session_id))
 
     def list_sessions(self) -> list[dict]:
-        """会话摘要 [{session_id, title, updated_at(epoch 秒), message_count}]，按最近使用倒序；首轮没有成功的会话不列出。
-        title 是第一条用户消息（压成单行，最多 TITLE_MAX_CHARS 字，之后固定）；message_count 累计用户消息和最终回答（不含工具调用步骤）。"""
-        return self.store.list_sessions()
+        """当前知识库的会话摘要 [{session_id, title, updated_at(epoch 秒), message_count}]，按最近使用倒序；首轮没有成功的会话不列出。"""
+        return self.store.list_sessions(kb_id=self.kb_id)
 
     def delete(self, session_id: str) -> bool:
         """删除会话的 checkpointer 数据、引用行和会话行（等当前请求结束后执行）；会话不存在返回 False。
@@ -444,13 +462,15 @@ def _warn_deprecated_settings(settings: Settings) -> None:
 
 
 def build_chat_service(
-    pipeline: RAGPipeline, settings: Settings, model: BaseChatModel | None = None, db: Database | None = None
+    pipeline: RAGPipeline,
+    settings: Settings,
+    model: BaseChatModel | None = None,
+    db: Database | None = None,
+    kb_id: str = "default",
+    kb_name: str | None = None,
+    kb_description: str = "",
 ) -> ChatService | None:
-    """构建对话 Agent；大模型未配置返回 None。
-
-    db 为 None：内存模式（InMemorySaver + 内存库，命令行 chat 与单元测试用）；否则会话持久化到 db 所在的数据库文件（SqliteSaver 用它的独立连接）。
-    model 仅供测试注入（生产里模型只由 create_chat_model 创建）。
-    """
+    """构建对话 Agent；大模型未配置返回 None。"""
     _warn_deprecated_settings(settings)
     model = model or create_chat_model(settings)
     if model is None:
@@ -464,8 +484,8 @@ def build_chat_service(
         store = ChatStore(db)
     agent = create_agent(
         model=model,
-        tools=build_tools(pipeline, settings),
-        system_prompt=SYSTEM_PROMPT,
+        tools=build_tools(pipeline, settings, kb_name=kb_name, kb_description=kb_description),
+        system_prompt=make_system_prompt(kb_name, kb_description),
         middleware=[
             HistoryTrimMiddleware(settings.chat_history_turns),
             ToolCallLimitMiddleware(run_limit=settings.agent_max_tool_calls, exit_behavior="continue"),
@@ -474,4 +494,4 @@ def build_chat_service(
         context_schema=ChatContext,
         checkpointer=checkpointer,
     )
-    return ChatService(agent, checkpointer, settings, store)
+    return ChatService(agent, checkpointer, settings, store, kb_id=kb_id)

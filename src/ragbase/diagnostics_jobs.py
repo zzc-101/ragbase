@@ -35,6 +35,7 @@ class RequestCounter:
 @dataclass
 class DiagnoseJob:
     job_id: str
+    kb_id: str = "default"
     status: str = "pending"  # pending | running | succeeded | failed
     total: int = 0  # 本次体检的题数（去重、按上限截取之后）
     done: int = 0
@@ -65,29 +66,35 @@ class DiagnoseJobManager:
         with self._guard:
             return self._jobs.get(job_id)
 
-    def start(self, run: Callable[[DiagnoseJob], int], total: int = 0) -> DiagnoseJob:
-        """在后台线程运行 run(job)，它返回报告 id。正常返回 -> succeeded；抛异常 -> failed（error 为中文说明）。
-        total 是已知的题数，提前写进任务，让 202 响应就带上它。"""
-        job = DiagnoseJob(job_id=uuid.uuid4().hex[:12], total=total)
-        self._busy.acquire(job.job_id, "diagnose")  # 抢不到抛 JobRunningError
+    def start(
+        self,
+        run: Callable[[DiagnoseJob], int],
+        total: int = 0,
+        *,
+        kb_id: str = "default",
+        busy: BusyLock | None = None,
+    ) -> DiagnoseJob:
+        """在后台线程运行 run(job)，它返回报告 id。正常返回 -> succeeded；抛异常 -> failed（error 为中文说明）。"""
+        lock = busy or self._busy
+        job = DiagnoseJob(job_id=uuid.uuid4().hex[:12], kb_id=kb_id, total=total)
+        lock.acquire(job.job_id, "diagnose")  # 抢不到抛 JobRunningError
         with self._guard:
             self._jobs[job.job_id] = job
             while len(self._jobs) > MAX_JOBS_KEPT:
                 self._jobs.popitem(last=False)
-        threading.Thread(target=self._run, args=(job, run), name=f"diagnose-{job.job_id}", daemon=True).start()
+        threading.Thread(target=self._run, args=(job, run, lock), name=f"diagnose-{job.job_id}", daemon=True).start()
         return job
 
-    def _run(self, job: DiagnoseJob, run: Callable[[DiagnoseJob], int]) -> None:
+    def _run(self, job: DiagnoseJob, run: Callable[[DiagnoseJob], int], lock: BusyLock) -> None:
         job.update(status="running", started_at=utc_now())
-        logger.info("体检任务开始：%s", job.job_id)
+        logger.info("体检任务开始：%s（kb=%s）", job.job_id, job.kb_id)
         status, error, report_id = "succeeded", None, None
         try:
             report_id = run(job)
         except Exception as exc:
-            logger.exception("体检任务失败：%s", job.job_id)
+            logger.exception("体检任务失败：%s（kb=%s）", job.job_id, job.kb_id)
             status, error = "failed", f"体检失败：{str(exc) or type(exc).__name__}"
         finally:
-            # 先释放“忙”再写终态：客户端看到 succeeded / failed 时一定可以立刻启动下一个任务
-            self._busy.release()
+            lock.release()
             job.update(status=status, error=error, report_id=report_id, finished_at=utc_now())
-            logger.info("体检任务结束：%s %s", job.job_id, status)
+            logger.info("体检任务结束：%s（kb=%s） %s", job.job_id, job.kb_id, status)

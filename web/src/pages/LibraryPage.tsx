@@ -1,6 +1,7 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { Loader2, RefreshCw } from 'lucide-react'
+import { Loader2, RefreshCw, Settings } from 'lucide-react'
 import { useState } from 'react'
+import { Link } from 'react-router'
 import { toast } from 'sonner'
 import { SidebarTrigger } from '@/components/AppShell'
 import { BookCard } from '@/components/library/BookCard'
@@ -20,22 +21,25 @@ import { Button } from '@/components/ui/button'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { queryKeys, useDocuments } from '@/hooks/queries'
 import { useIngestJob } from '@/hooks/useIngestJob'
+import { useKB } from '@/hooks/useKB'
 import { ApiError, deleteDocument, type DocumentInfo } from '@/lib/api'
 import { displayBookName } from '@/lib/books'
 
 export function LibraryPage() {
   const queryClient = useQueryClient()
+  const { kbId, kb, basePath } = useKB()
   const documents = useDocuments()
   const ingest = useIngestJob()
   const [pendingDelete, setPendingDelete] = useState<DocumentInfo | null>(null)
   const [confirmRescan, setConfirmRescan] = useState(false)
 
   const remove = useMutation({
-    mutationFn: (name: string) => deleteDocument(name),
+    mutationFn: (name: string) => deleteDocument(name, kbId),
     onSuccess: (result) => {
       toast.success(`已删除 ${displayBookName(result.name)}`, { description: `清除 ${result.chunks_deleted} 个片段` })
-      void queryClient.invalidateQueries({ queryKey: queryKeys.documents })
-      void queryClient.invalidateQueries({ queryKey: queryKeys.health })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.documents(kbId) })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.health(kbId) })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.knowledgeBases })
     },
     onError: (error) => {
       if (error instanceof ApiError && error.status === 409) {
@@ -55,18 +59,26 @@ export function LibraryPage() {
       <header className="flex h-13 shrink-0 items-center justify-between gap-2 px-3 sm:px-4">
         <div className="flex min-w-0 items-center gap-2">
           <SidebarTrigger />
-          <h1 className="truncate px-1.5 text-[15px] font-medium text-foreground/90">知识库</h1>
+          <h1 className="truncate px-1.5 text-[15px] font-medium text-foreground/90">{kb?.name ?? '知识库'}</h1>
         </div>
-        <Button
-          variant="outline"
-          size="sm"
-          className="rounded-full"
-          disabled={ingest.busy}
-          onClick={() => setConfirmRescan(true)}
-        >
-          {ingest.rescan.isPending ? <Loader2 className="animate-spin" /> : <RefreshCw />}
-          重新扫描
-        </Button>
+        <div className="flex items-center gap-2">
+          <Button asChild variant="ghost" size="sm" className="rounded-full text-muted-foreground">
+            <Link to={`${basePath}/settings`}>
+              <Settings className="size-3.5" />
+              切片 {kb?.chunk_size ?? 500}/{kb?.chunk_overlap ?? 50}
+            </Link>
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            className="rounded-full"
+            disabled={ingest.busy}
+            onClick={() => setConfirmRescan(true)}
+          >
+            {ingest.rescan.isPending ? <Loader2 className="animate-spin" /> : <RefreshCw />}
+            重新扫描
+          </Button>
+        </div>
       </header>
 
       <ScrollArea className="min-h-0 flex-1">

@@ -16,6 +16,7 @@ import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { queryKeys, useQuestions } from '@/hooks/queries'
+import { useKB } from '@/hooks/useKB'
 import {
   ApiError,
   createQuestion,
@@ -40,6 +41,7 @@ function validationErrors(error: unknown): QuestionErrorItem[] {
 
 export function QuestionTable() {
   const queryClient = useQueryClient()
+  const { kbId } = useKB()
   const questions = useQuestions()
   const items = questions.data
 
@@ -51,10 +53,10 @@ export function QuestionTable() {
   const [importFile, setImportFile] = useState<{ name: string; items: unknown; key: number } | null>(null)
   const [importErrors, setImportErrors] = useState<{ detail: string | null; errors: QuestionErrorItem[] }>({ detail: null, errors: [] })
 
-  const refresh = () => queryClient.invalidateQueries({ queryKey: queryKeys.questions })
+  const refresh = () => queryClient.invalidateQueries({ queryKey: queryKeys.questions(kbId) })
 
   const save = useMutation({
-    mutationFn: (input: QuestionInput) => (editing ? updateQuestion(editing.id, input) : createQuestion(input)),
+    mutationFn: (input: QuestionInput) => (editing ? updateQuestion(editing.id, input, kbId) : createQuestion(input, kbId)),
     onSuccess: () => {
       toast.success(editing ? '已保存' : '已添加')
       setEditing(undefined)
@@ -69,7 +71,7 @@ export function QuestionTable() {
   })
 
   const remove = useMutation({
-    mutationFn: (id: number) => deleteQuestion(id),
+    mutationFn: (id: number) => deleteQuestion(id, kbId),
     onSuccess: () => {
       toast.success('已删除')
       void refresh()
@@ -82,7 +84,7 @@ export function QuestionTable() {
   })
 
   const doImport = useMutation({
-    mutationFn: ({ items, mode }: { items: unknown; mode: ImportMode }) => importQuestions(items, mode),
+    mutationFn: ({ items, mode }: { items: unknown; mode: ImportMode }) => importQuestions(items, mode, kbId),
     onSuccess: (result) => {
       const reassigned = result.reassigned.length
       toast.success(`已导入 ${result.imported} 道题`, { description: reassigned ? `其中 ${reassigned} 道因 id 冲突改用了新 id` : undefined })
@@ -101,7 +103,7 @@ export function QuestionTable() {
   })
 
   const exporter = useMutation({
-    mutationFn: exportQuestions,
+    mutationFn: () => exportQuestions(kbId),
     onSuccess: (blob) => downloadBlob(blob, 'eval_questions.json'),
     onError: (error) => toast.error('导出失败', { description: error instanceof Error ? error.message : undefined }),
   })

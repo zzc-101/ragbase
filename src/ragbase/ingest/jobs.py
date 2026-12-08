@@ -21,7 +21,7 @@ def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
-BUSY_LABELS = {"ingest": "入库任务", "diagnose": "体检"}  # 忙的原因 -> 中文提示里的名称
+BUSY_LABELS = {"ingest": "入库任务", "diagnose": "体检", "rebuild": "重建任务", "delete_kb": "删库操作"}  # 忙的原因 -> 中文提示里的名称
 
 
 class JobRunningError(RuntimeError):
@@ -73,6 +73,7 @@ class BusyLock:
 @dataclass
 class IngestJob:
     job_id: str
+    kb_id: str = "default"
     status: str = "pending"  # pending | running | succeeded | failed
     files_total: int = 0
     files_done: int = 0
@@ -139,38 +140,38 @@ class IngestJobManager:
         with self._guard:
             return self._jobs.get(job_id)
 
-    def start(self, run) -> IngestJob:
+    def start(self, run, *, kb_id: str = "default", busy: BusyLock | None = None, kind: str = "ingest") -> IngestJob:
         """在后台线程运行 run(job)。run 正常返回 -> succeeded；抛异常 -> failed（error 为异常描述）。"""
-        job = IngestJob(job_id=uuid.uuid4().hex[:12])
-        self._busy.acquire(job.job_id, "ingest")  # 抢不到抛 JobRunningError
+        lock = busy or self._busy
+        job = IngestJob(job_id=uuid.uuid4().hex[:12], kb_id=kb_id)
+        lock.acquire(job.job_id, kind)  # 抢不到抛 JobRunningError
         with self._guard:
             self._jobs[job.job_id] = job
             while len(self._jobs) > MAX_JOBS_KEPT:
                 self._jobs.popitem(last=False)
-        threading.Thread(target=self._run, args=(job, run), name=f"ingest-{job.job_id}", daemon=True).start()
+        threading.Thread(target=self._run, args=(job, run, lock), name=f"{kind}-{job.job_id}", daemon=True).start()
         return job
 
-    def _run(self, job: IngestJob, run) -> None:
+    def _run(self, job: IngestJob, run, lock: BusyLock) -> None:
         job.update(status="running", started_at=utc_now())
-        logger.info("入库任务开始：%s", job.job_id)
+        logger.info("入库任务开始：%s（kb=%s）", job.job_id, job.kb_id)
         status, error = "succeeded", None
         try:
             run(job)
         except Exception as exc:
-            logger.exception("入库任务失败：%s", job.job_id)
+            logger.exception("入库任务失败：%s（kb=%s）", job.job_id, job.kb_id)
             status, error = "failed", str(exc) or type(exc).__name__
         finally:
-            self._busy.release()
-            # 先释放“忙”再写终态：客户端看到 succeeded / failed 时一定可以立刻启动下一个任务。
-            # 状态、错误、结束时间一次写入，轮询方不会看到 succeeded 但 finished_at 还是空的中间态
+            lock.release()
             job.update(status=status, error=error, current_file=None, finished_at=utc_now())
-            logger.info("入库任务结束：%s %s", job.job_id, status)
+            logger.info("入库任务结束：%s（kb=%s） %s", job.job_id, job.kb_id, status)
 
     @contextmanager
-    def exclusive(self):
-        """同步执行需要独占索引的操作（如删除文档）：期间新任务 / 其他独占操作得到 JobRunningError。"""
-        self._busy.acquire(None, "ingest")
+    def exclusive(self, busy: BusyLock | None = None, kind: str = "ingest"):
+        """同步执行需要独占索引的操作（如删除文档 / 删除知识库）：期间新任务 / 其他独占操作得到 JobRunningError。"""
+        lock = busy or self._busy
+        lock.acquire(None, kind)
         try:
             yield
         finally:
-            self._busy.release()
+            lock.release()

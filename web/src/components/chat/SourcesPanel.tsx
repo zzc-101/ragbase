@@ -4,6 +4,7 @@ import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import { useKB } from '@/hooks/useKB'
 import { getChunkNeighbors, type Citation, type NeighborChunk } from '@/lib/api'
 import { displayBookName } from '@/lib/books'
 import { cn } from '@/lib/utils'
@@ -16,6 +17,7 @@ interface Props {
 }
 
 function CitationCard({ citation, selected }: { citation: Citation; selected: boolean }) {
+  const { kbId } = useKB()
   const [expanded, setExpanded] = useState(false)
   const [showNeighbors, setShowNeighbors] = useState(false)
   const [loadingNeighbors, setLoadingNeighbors] = useState(false)
@@ -38,7 +40,7 @@ function CitationCard({ citation, selected }: { citation: Citation; selected: bo
     }
     setLoadingNeighbors(true)
     try {
-      const res = await getChunkNeighbors(citation.chunk_id, 1, 1)
+      const res = await getChunkNeighbors(citation.chunk_id, 1, 1, kbId)
       setNeighbors(res.chunks)
       setShowNeighbors(true)
     } catch (error) {

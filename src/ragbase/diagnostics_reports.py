@@ -32,7 +32,7 @@ class ReportStore:
     def __init__(self, db: "Database"):
         self._db = db
 
-    def save(self, report: dict, origin: str) -> int:
+    def save(self, report: dict, origin: str, kb_id: str = "default") -> int:
         """保存一份 build_report 产出的报告，返回新报告的 id。origin 是 "cli" 或 "web"。"""
         if origin not in ORIGINS:
             raise ValueError(f"origin 只能是 {ORIGINS}，收到 {origin!r}")
@@ -45,26 +45,35 @@ class ReportStore:
         with self._db.transaction() as conn:
             cursor = conn.execute(
                 "INSERT INTO diagnose_reports "
-                "(created_at, origin, mode, question_count, params, summary, recommendations, records, extra) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "(kb_id, created_at, origin, mode, question_count, params, summary, recommendations, records, extra) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
-                    report["generated_at"], origin, report["params"]["mode"], report["summary"]["questions"]["measured"],
+                    kb_id, report["generated_at"], origin, report["params"]["mode"], report["summary"]["questions"]["measured"],
                     _dumps(report["params"]), _dumps(report["summary"]), _dumps(report["recommendations"]),
                     _dumps(report["questions"]), _dumps(extra),
                 ),
             )
             return cursor.lastrowid
 
-    def list(self) -> list[dict]:
+    def list(self, kb_id: str | None = None) -> list[dict]:
         """报告列表（不含逐题记录），按 id 倒序；每项带几个关键数字，没有对应数据时为 None。"""
-        rows = self._db.query(
-            "SELECT id, created_at, origin, mode, question_count, summary, extra FROM diagnose_reports ORDER BY id DESC"
-        )
+        if kb_id is not None:
+            rows = self._db.query(
+                "SELECT id, kb_id, created_at, origin, mode, question_count, summary, extra "
+                "FROM diagnose_reports WHERE kb_id = ? ORDER BY id DESC",
+                (kb_id,),
+            )
+        else:
+            rows = self._db.query(
+                "SELECT id, kb_id, created_at, origin, mode, question_count, summary, extra "
+                "FROM diagnose_reports ORDER BY id DESC"
+            )
         items = []
         for row in rows:
             summary, extra = json.loads(row["summary"]), json.loads(row["extra"])
             items.append({
                 "id": row["id"],
+                "kb_id": row["kb_id"],
                 "created_at": row["created_at"],
                 "origin": row["origin"],
                 "mode": row["mode"],
@@ -78,14 +87,18 @@ class ReportStore:
             })
         return items
 
-    def get(self, report_id: int) -> dict | None:
-        rows = self._db.query("SELECT * FROM diagnose_reports WHERE id = ?", (report_id,))
+    def get(self, report_id: int, kb_id: str | None = None) -> dict | None:
+        if kb_id is not None:
+            rows = self._db.query("SELECT * FROM diagnose_reports WHERE id = ? AND kb_id = ?", (report_id, kb_id))
+        else:
+            rows = self._db.query("SELECT * FROM diagnose_reports WHERE id = ?", (report_id,))
         if not rows:
             return None
         row = rows[0]
         extra = json.loads(row["extra"])
         return {
             "id": row["id"],
+            "kb_id": row["kb_id"],
             "origin": row["origin"],
             "generated_at": row["created_at"],
             "params": json.loads(row["params"]),
@@ -98,6 +111,8 @@ class ReportStore:
             "concurrent_chat_requests": extra.get("concurrent_chat_requests", 0),
         }
 
-    def delete(self, report_id: int) -> bool:
+    def delete(self, report_id: int, kb_id: str | None = None) -> bool:
         with self._db.transaction() as conn:
+            if kb_id is not None:
+                return conn.execute("DELETE FROM diagnose_reports WHERE id = ? AND kb_id = ?", (report_id, kb_id)).rowcount > 0
             return conn.execute("DELETE FROM diagnose_reports WHERE id = ?", (report_id,)).rowcount > 0

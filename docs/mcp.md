@@ -62,16 +62,20 @@ uv run ragbase serve
 
 | 工具名 | 参数 | 说明 |
 | --- | --- | --- |
-| `search_knowledge` | `query`（必填）、`sources?`、`top_k?`（1~20）、`mode?`（`hybrid`/`vector`/`bm25`）、`min_score?`（0~1） | 执行混合检索 + 精排 + 低分拒答，返回带 `chunk_id`、书名、章节路径、页码和精排得分的原文片段。命中率不足时返回 `refused=true` 提示不要编造。 |
-| `get_neighbor_chunks` | `chunk_id`（必填）、`before?`（0~5，默认 1）、`after?`（0~5，默认 1） | 按文档原始顺序读取目标片段及其前后相邻片段（同文档内），并标注 `>>> [目标片段]`，用于补全被切分截断的上下文。 |
-| `list_documents` | 无 | 列出所有已入库文档的文件名、片段数与章节书签覆盖情况（供 `search_knowledge` 的 `sources` 参数使用）。 |
+| `list_knowledge_bases` | 无 | 列出所有知识库（ID、名称、简介、状态、片段数与切片参数）。多知识库场景可先调用本工具获取 `kb`。 |
+| `search_knowledge` | `query`（必填）、`kb?`、`sources?`、`top_k?`（1~20）、`mode?`（`hybrid`/`vector`/`bm25`）、`min_score?`（0~1） | 执行混合检索 + 精排 + 低分拒答，返回带 `chunk_id`、书名、章节路径、页码和精排得分的原文片段。命中率不足时返回 `refused=true` 提示不要编造。 |
+| `get_neighbor_chunks` | `chunk_id`（必填）、`kb?`、`before?`（0~5，默认 1）、`after?`（0~5，默认 1） | 按文档原始顺序读取目标片段及其前后相邻片段（同文档内），并标注 `>>> [目标片段]`，用于补全被切分截断的上下文。 |
+| `list_documents` | `kb?` | 列出所有已入库文档的文件名、片段数与章节书签覆盖情况（供 `search_knowledge` 的 `sources` 参数使用）。 |
 
 ### Resources & Resource Templates
 
 | URI / 模板 | MIME | 说明 |
 | --- | --- | --- |
-| `ragbase://documents` | `application/json` | 当前全部已入库文档列表（同 `GET /documents` 的书目信息）。 |
+| `ragbase://knowledge-bases` | `application/json` | 当前全部知识库及其状态与切片参数。 |
+| `ragbase://documents` | `application/json` | 单库模式下全部已入库文档列表（同 `GET /documents` 的书目信息）。 |
 | `ragbase://documents/{name}/toc` | `text/plain` | 指定书名（`name` 为文件名，中文需 URL 编码）的去重有序 PDF 章节路径列表；无书签时返回提示文本。 |
+| `ragbase://kbs/{kb}/documents` | `application/json` | 指定知识库下的文档列表。 |
+| `ragbase://kbs/{kb}/documents/{name}/toc` | `text/plain` | 指定知识库下某文档的章节路径列表。 |
 
 ### Prompts
 

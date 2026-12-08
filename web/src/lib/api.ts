@@ -261,6 +261,70 @@ export interface Report {
   concurrent_chat_requests: number
 }
 
+export interface KnowledgeBase {
+  id: string
+  name: string
+  description: string
+  collection: string
+  chunk_size: number
+  chunk_overlap: number
+  min_score: number | null
+  context_min_score: number | null
+  status: 'ready' | 'rebuilding' | 'error'
+  last_error: string | null
+  chunk_count: number | null
+  created_at: string
+  updated_at: string
+}
+
+export interface KnowledgeBaseCreate {
+  id?: string
+  name: string
+  description?: string
+  chunk_size?: number
+  chunk_overlap?: number
+}
+
+export interface KnowledgeBaseUpdate {
+  name?: string
+  description?: string
+  chunk_size?: number
+  chunk_overlap?: number
+  min_score?: number | null
+  context_min_score?: number | null
+}
+
+export interface KnowledgeBaseUpdateResponse extends KnowledgeBase {
+  rebuild_required: boolean
+}
+
+export interface ChunkPreviewRequest {
+  document?: string | null
+  chunk_size: number
+  chunk_overlap: number
+  sample_limit?: number
+}
+
+export interface ChunkPreviewSample {
+  index: number
+  length: number
+  page: number | null
+  heading_path: string | null
+  text: string
+}
+
+export interface ChunkPreviewResponse {
+  document: string
+  chunk_size: number
+  chunk_overlap: number
+  chunk_count: number
+  heading_chunks: number
+  empty_removed: number
+  duplicate_removed: number
+  length_stats: { min: number; p50: number; p90: number; max: number }
+  samples: ChunkPreviewSample[]
+}
+
 export interface NeighborChunk {
   chunk_id: string
   chunk_index: number | null
@@ -365,11 +429,42 @@ function jsonInit(method: string, body?: unknown): RequestInit {
   }
 }
 
+function withKb(path: string, kb?: string): string {
+  if (!kb) return path
+  const sep = path.includes('?') ? '&' : '?'
+  return `${path}${sep}kb=${encodeURIComponent(kb)}`
+}
+
+// ---------------------------------------------------------------- 知识库管理
+export const listKnowledgeBases = () =>
+  request<{ items: KnowledgeBase[] }>('/knowledge-bases').then((r) => r.items)
+
+export const getKnowledgeBase = (id: string) =>
+  request<KnowledgeBase>(`/knowledge-bases/${encodeURIComponent(id)}`)
+
+export const createKnowledgeBase = (body: KnowledgeBaseCreate) =>
+  request<KnowledgeBase>('/knowledge-bases', jsonInit('POST', body))
+
+export const updateKnowledgeBase = (id: string, body: KnowledgeBaseUpdate) =>
+  request<KnowledgeBaseUpdateResponse>(`/knowledge-bases/${encodeURIComponent(id)}`, jsonInit('PATCH', body))
+
+export const deleteKnowledgeBase = (id: string, confirm: string) =>
+  request<{ id: string; deleted: boolean }>(
+    `/knowledge-bases/${encodeURIComponent(id)}?confirm=${encodeURIComponent(confirm)}`,
+    jsonInit('DELETE'),
+  )
+
+export const rebuildKnowledgeBase = (id: string) =>
+  request<Job>(`/knowledge-bases/${encodeURIComponent(id)}/rebuild`, jsonInit('POST'))
+
+export const previewChunks = (id: string, body: ChunkPreviewRequest) =>
+  request<ChunkPreviewResponse>(`/knowledge-bases/${encodeURIComponent(id)}/chunk-preview`, jsonInit('POST', body))
+
 // ---------------------------------------------------------------- 接口
 /** 启用鉴权后，没有有效密钥时 /health 只返回 {status, auth_required}：此时上报给鉴权 store（弹出输入框）并抛 401。 */
-export async function getHealth(): Promise<Health> {
+export async function getHealth(kb?: string): Promise<Health> {
   const sentKey = getApiKey()
-  const response = await apiFetch('/health')
+  const response = await apiFetch(withKb('/health', kb))
   if (!response.ok) throw await errorFromResponse(response)
   const body = (await response.json()) as Partial<Health> & { auth_required?: boolean }
   const authRequired = Boolean(body.auth_required)
@@ -379,21 +474,25 @@ export async function getHealth(): Promise<Health> {
   return body as Health
 }
 
-export const getDocuments = () => request<{ documents: DocumentInfo[] }>('/documents').then((r) => r.documents)
+export const getDocuments = (kb?: string) =>
+  request<{ documents: DocumentInfo[] }>(withKb('/documents', kb)).then((r) => r.documents)
 
-export const deleteDocument = (name: string) =>
-  request<{ name: string; chunks_deleted: number }>(`/documents/${encodeURIComponent(name)}`, jsonInit('DELETE'))
+export const deleteDocument = (name: string, kb?: string) =>
+  request<{ name: string; chunks_deleted: number }>(
+    withKb(`/documents/${encodeURIComponent(name)}`, kb),
+    jsonInit('DELETE'),
+  )
 
-export const startIngest = () => request<Job>('/ingest', jsonInit('POST'))
+export const startIngest = (kb?: string) => request<Job>(withKb('/ingest', kb), jsonInit('POST'))
 
 export const getJob = (id: string) => request<Job>(`/ingest/jobs/${encodeURIComponent(id)}`)
 
 /** 上传用 XHR 而不是 fetch：fetch 拿不到上传进度，而教材 PDF 动辄上百 MB。 */
-export function uploadDocument(file: File, onProgress?: (fraction: number) => void): Promise<UploadResult> {
+export function uploadDocument(file: File, onProgress?: (fraction: number) => void, kb?: string): Promise<UploadResult> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest()
     const key = getApiKey()
-    xhr.open('POST', '/documents')
+    xhr.open('POST', withKb('/documents', kb))
     if (key) xhr.setRequestHeader('Authorization', `Bearer ${key}`)
     xhr.responseType = 'json'
     xhr.upload.onprogress = (event) => {
@@ -417,7 +516,8 @@ export function uploadDocument(file: File, onProgress?: (fraction: number) => vo
   })
 }
 
-export const listSessions = () => request<{ sessions: SessionSummary[] }>('/chat/sessions').then((r) => r.sessions)
+export const listSessions = (kb?: string) =>
+  request<{ sessions: SessionSummary[] }>(withKb('/chat/sessions', kb)).then((r) => r.sessions)
 
 export const getSession = (id: string) =>
   request<{ session_id: string; messages: SessionMessage[] }>(`/chat/sessions/${encodeURIComponent(id)}`)
@@ -426,44 +526,52 @@ export const deleteSession = (id: string) =>
   request<{ session_id: string; deleted: boolean }>(`/chat/sessions/${encodeURIComponent(id)}`, jsonInit('DELETE'))
 
 /** 发起流式对话，返回原始 Response（调用方交给 lib/sse.ts 解析）；HTTP 错误（503 / 400 / 422…）在这里抛出。 */
-export async function openChatStream(body: ChatRequest, signal: AbortSignal): Promise<Response> {
-  const response = await apiFetch('/chat/stream', { ...jsonInit('POST', body), signal })
+export async function openChatStream(body: ChatRequest, signal: AbortSignal, kb?: string): Promise<Response> {
+  const response = await apiFetch(withKb('/chat/stream', kb), { ...jsonInit('POST', body), signal })
   if (!response.ok) throw await errorFromResponse(response)
   if (!response.body) throw new ApiError(0, 'network', '浏览器不支持流式响应')
   return response
 }
 
 // ---- 评测题集
-export const listQuestions = () => request<{ items: EvalQuestion[] }>('/eval-questions').then((r) => r.items)
+export const listQuestions = (kb?: string) =>
+  request<{ items: EvalQuestion[] }>(withKb('/eval-questions', kb)).then((r) => r.items)
 
-export const createQuestion = (body: QuestionInput) => request<EvalQuestion>('/eval-questions', jsonInit('POST', body))
+export const createQuestion = (body: QuestionInput, kb?: string) =>
+  request<EvalQuestion>(withKb('/eval-questions', kb), jsonInit('POST', body))
 
-export const updateQuestion = (id: number, body: QuestionInput) =>
-  request<EvalQuestion>(`/eval-questions/${id}`, jsonInit('PUT', body))
+export const updateQuestion = (id: number, body: QuestionInput, kb?: string) =>
+  request<EvalQuestion>(withKb(`/eval-questions/${id}`, kb), jsonInit('PUT', body))
 
-export const deleteQuestion = (id: number) => request<{ deleted: boolean }>(`/eval-questions/${id}`, jsonInit('DELETE'))
+export const deleteQuestion = (id: number, kb?: string) =>
+  request<{ deleted: boolean }>(withKb(`/eval-questions/${id}`, kb), jsonInit('DELETE'))
 
-export const importQuestions = (items: unknown, mode: ImportMode) =>
-  request<ImportResult>('/eval-questions/import', jsonInit('POST', { items, mode }))
+export const importQuestions = (items: unknown, mode: ImportMode, kb?: string) =>
+  request<ImportResult>(withKb('/eval-questions/import', kb), jsonInit('POST', { items, mode }))
 
 /** 导出要带鉴权头，所以先用 apiFetch 拿到 blob，再由调用方触发下载。 */
-export async function exportQuestions(): Promise<Blob> {
-  const response = await apiFetch('/eval-questions/export')
+export async function exportQuestions(kb?: string): Promise<Blob> {
+  const response = await apiFetch(withKb('/eval-questions/export', kb))
   if (!response.ok) throw await errorFromResponse(response)
   return response.blob()
 }
 
 // ---- 体检
-export const startDiagnose = (body: DiagnoseRequest) => request<DiagnoseJob>('/diagnose', jsonInit('POST', body))
+export const startDiagnose = (body: DiagnoseRequest, kb?: string) =>
+  request<DiagnoseJob>(withKb('/diagnose', kb), jsonInit('POST', body))
 
 export const getDiagnoseJob = (id: string) => request<DiagnoseJob>(`/diagnose/jobs/${encodeURIComponent(id)}`)
 
-export const listReports = () => request<{ items: ReportSummary[] }>('/diagnose/reports').then((r) => r.items)
+export const listReports = (kb?: string) =>
+  request<{ items: ReportSummary[] }>(withKb('/diagnose/reports', kb)).then((r) => r.items)
 
-export const getReport = (id: number) => request<Report>(`/diagnose/reports/${id}`)
+export const getReport = (id: number, kb?: string) => request<Report>(withKb(`/diagnose/reports/${id}`, kb))
 
-export const deleteReport = (id: number) => request<{ deleted: boolean }>(`/diagnose/reports/${id}`, jsonInit('DELETE'))
+export const deleteReport = (id: number, kb?: string) =>
+  request<{ deleted: boolean }>(withKb(`/diagnose/reports/${id}`, kb), jsonInit('DELETE'))
 
 // ---- 邻接片段
-export const getChunkNeighbors = (chunkId: string, before = 1, after = 1) =>
-  request<NeighborsResponse>(`/chunks/${encodeURIComponent(chunkId)}/neighbors?before=${before}&after=${after}`)
+export const getChunkNeighbors = (chunkId: string, before = 1, after = 1, kb?: string) =>
+  request<NeighborsResponse>(
+    withKb(`/chunks/${encodeURIComponent(chunkId)}/neighbors?before=${before}&after=${after}`, kb),
+  )

@@ -22,6 +22,7 @@ import { Button } from '@/components/ui/button'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { queryKeys, useHealth, useQuestions, useReport, useReports } from '@/hooks/queries'
 import { useDiagnoseJob } from '@/hooks/useDiagnoseJob'
+import { useKB } from '@/hooks/useKB'
 import { ApiError, deleteReport, type ReportSummary } from '@/lib/api'
 import { formatDateTime } from '@/lib/time'
 import { cn } from '@/lib/utils'
@@ -30,6 +31,7 @@ type TabKey = 'report' | 'history' | 'questions'
 
 export function DiagnosePage() {
   const queryClient = useQueryClient()
+  const { kbId } = useKB()
   const health = useHealth()
   const questions = useQuestions()
   const reports = useReports()
@@ -65,19 +67,19 @@ export function DiagnosePage() {
   }, [comparing, tab])
 
   const remove = useMutation({
-    mutationFn: (id: number) => deleteReport(id),
+    mutationFn: (id: number) => deleteReport(id, kbId),
     onSuccess: (_result, id) => {
       toast.success(`已删除报告 #${id}`)
       setCompareIds((current) => current.filter((x) => x !== id))
       setViewId((current) => (current === id ? null : current))
       queryClient.removeQueries({ queryKey: queryKeys.report(id) })
-      void queryClient.invalidateQueries({ queryKey: queryKeys.reports })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.reports(kbId) })
     },
     onError: (error, id) => {
       toast.error('删除失败', { description: error instanceof Error ? error.message : undefined })
       if (error instanceof ApiError && error.status === 404) {
         setCompareIds((current) => current.filter((x) => x !== id))
-        void queryClient.invalidateQueries({ queryKey: queryKeys.reports })
+        void queryClient.invalidateQueries({ queryKey: queryKeys.reports(kbId) })
       }
     },
     onSettled: () => setPendingDelete(null),

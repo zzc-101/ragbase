@@ -4,6 +4,7 @@ import { toast } from 'sonner'
 import { ApiError, getDiagnoseJob, startDiagnose, type DiagnoseJob, type DiagnoseRequest } from '@/lib/api'
 import { safeStorage } from '@/lib/storage'
 import { queryKeys } from './queries'
+import { useKB } from './useKB'
 
 const ACTIVE_JOB_KEY = 'rag-diagnose-job'
 const NOTIFIED_JOB_KEY = 'rag-diagnose-notified-job'
@@ -23,12 +24,20 @@ function startErrorToast(error: unknown) {
 /** 体检任务：记住当前任务 ID（sessionStorage，刷新后恢复进度）、约 1.5 秒轮询到结束；结束时提示、刷新报告列表，成功后回调新报告的 id。 */
 export function useDiagnoseJob(onFinished?: (reportId: number) => void) {
   const queryClient = useQueryClient()
-  const [jobId, setJobIdState] = useState<string | null>(() => safeStorage.get('session', ACTIVE_JOB_KEY))
+  const { kbId } = useKB()
+  const [jobId, setJobIdState] = useState<string | null>(() => safeStorage.get('session', `${ACTIVE_JOB_KEY}:${kbId}`))
 
-  const setJobId = useCallback((id: string | null) => {
-    setJobIdState(id)
-    safeStorage.set('session', ACTIVE_JOB_KEY, id)
-  }, [])
+  useEffect(() => {
+    setJobIdState(safeStorage.get('session', `${ACTIVE_JOB_KEY}:${kbId}`))
+  }, [kbId])
+
+  const setJobId = useCallback(
+    (id: string | null) => {
+      setJobIdState(id)
+      safeStorage.set('session', `${ACTIVE_JOB_KEY}:${kbId}`, id)
+    },
+    [kbId],
+  )
 
   const job = useQuery({
     queryKey: queryKeys.diagnoseJob(jobId ?? ''),
@@ -60,16 +69,16 @@ export function useDiagnoseJob(onFinished?: (reportId: number) => void) {
     if (data.status === 'succeeded') {
       toast.success('体检完成', { description: data.report_id != null ? `报告 #${data.report_id} 已生成` : undefined })
       // 先刷新列表再切换，避免先闪一下旧报告
-      void queryClient.invalidateQueries({ queryKey: queryKeys.reports }).then(() => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.reports(kbId) }).then(() => {
         if (data.report_id != null) onFinishedRef.current?.(data.report_id)
       })
     } else {
       toast.error('体检失败', { description: data.error ?? '未知错误' })
     }
-  }, [job.data, queryClient])
+  }, [job.data, queryClient, kbId])
 
   const start = useMutation({
-    mutationFn: (body: DiagnoseRequest) => startDiagnose(body),
+    mutationFn: (body: DiagnoseRequest) => startDiagnose(body, kbId),
     onSuccess: (started) => {
       queryClient.setQueryData(queryKeys.diagnoseJob(started.job_id), started)
       setJobId(started.job_id)

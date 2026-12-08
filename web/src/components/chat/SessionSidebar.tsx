@@ -1,8 +1,9 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { BookOpen, PanelLeftClose, SquarePen, Stethoscope, Trash2 } from 'lucide-react'
+import { BookOpen, Check, ChevronsUpDown, PanelLeftClose, Plus, Settings, SquarePen, Stethoscope, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router'
 import { toast } from 'sonner'
+import { CreateKBDialog } from '@/components/kb/CreateKBDialog'
 import { StatusPill } from '@/components/StatusPill'
 import { ThemeToggle } from '@/components/ThemeToggle'
 import {
@@ -16,18 +17,31 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { queryKeys, useDocuments, useSessions } from '@/hooks/queries'
 import { useChat } from '@/hooks/useChat'
-import { ApiError, deleteSession, type SessionSummary } from '@/lib/api'
+import { useKB } from '@/hooks/useKB'
+import { ApiError, deleteSession, type KnowledgeBase, type SessionSummary } from '@/lib/api'
 import { cn } from '@/lib/utils'
 
 interface Props {
-  /** 选中导航项或会话后的回调（移动端用来关闭抽屉） */
   onNavigate?: () => void
-  /** 桌面端传入：收起侧边栏 */
   onCollapse?: () => void
+}
+
+const KB_DOT: Record<KnowledgeBase['status'], string> = {
+  ready: 'bg-success',
+  rebuilding: 'bg-warning',
+  error: 'bg-destructive',
 }
 
 function BrandMark() {
@@ -44,16 +58,19 @@ function BrandMark() {
 
 export function SessionSidebar({ onNavigate, onCollapse }: Props) {
   const { pathname } = useLocation()
+  const { kbId, kb, kbs, basePath, switchKB } = useKB()
   const { sessionId: activeChatId, forget } = useChat()
   const { data: sessions, isLoading, isError } = useSessions()
   const { data: documents } = useDocuments()
   const queryClient = useQueryClient()
   const navigate = useNavigate()
   const [pendingDelete, setPendingDelete] = useState<SessionSummary | null>(null)
+  const [createOpen, setCreateOpen] = useState(false)
 
-  const inLibrary = pathname.startsWith('/library')
-  const inDiagnose = pathname.startsWith('/diagnose')
-  const inNewChat = pathname === '/'
+  const inLibrary = pathname.endsWith('/library')
+  const inDiagnose = pathname.endsWith('/diagnose')
+  const inSettings = pathname.endsWith('/settings')
+  const inNewChat = !inLibrary && !inDiagnose && !inSettings && !pathname.includes('/c/')
 
   const remove = useMutation({
     mutationFn: async (id: string) => {
@@ -66,8 +83,8 @@ export function SessionSidebar({ onNavigate, onCollapse }: Props) {
     },
     onSuccess: (id) => {
       forget(id)
-      void queryClient.invalidateQueries({ queryKey: queryKeys.sessions })
-      if (id === activeChatId) navigate('/')
+      void queryClient.invalidateQueries({ queryKey: queryKeys.sessions(kbId) })
+      if (id === activeChatId) navigate(basePath)
       toast.success('已删除会话')
     },
     onError: (error) => toast.error('删除失败', { description: error instanceof Error ? error.message : undefined }),
@@ -85,49 +102,89 @@ export function SessionSidebar({ onNavigate, onCollapse }: Props) {
       {/* 顶部栏：品牌 + 收起 */}
       <div className="flex h-13 shrink-0 items-center justify-between px-2.5">
         <Link
-          to="/"
+          to={basePath}
           onClick={onNavigate}
           className="flex items-center gap-2 rounded-lg px-1.5 py-1 transition-colors hover:bg-accent/70 focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none"
         >
           <BrandMark />
           <span className="text-sm font-semibold tracking-tight">ragbase</span>
         </Link>
-        <div className="flex items-center gap-0.5">
-          {onCollapse && (
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  aria-label="收起侧边栏"
-                  className="text-muted-foreground hover:text-foreground"
-                  onClick={onCollapse}
-                >
-                  <PanelLeftClose className="size-[18px]" />
-                </Button>
-              </TooltipTrigger>
-              <TooltipContent side="right">收起侧边栏</TooltipContent>
-            </Tooltip>
-          )}
-        </div>
+        {onCollapse && (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                aria-label="收起侧边栏"
+                className="text-muted-foreground hover:text-foreground"
+                onClick={onCollapse}
+              >
+                <PanelLeftClose className="size-[18px]" />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent side="right">收起侧边栏</TooltipContent>
+          </Tooltip>
+        )}
+      </div>
+
+      {/* 知识库切换器 */}
+      <div className="shrink-0 px-2 pb-2">
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <button
+              type="button"
+              aria-label="切换知识库"
+              className="flex h-9 w-full items-center gap-2 rounded-lg border border-border/70 bg-background px-2.5 text-left text-sm transition-colors hover:bg-accent/70 focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none"
+            >
+              <span className={cn('size-2 shrink-0 rounded-full', KB_DOT[kb?.status ?? 'ready'])} aria-hidden />
+              <span className="min-w-0 flex-1 truncate font-medium">{kb?.name ?? kbId}</span>
+              <ChevronsUpDown className="size-3.5 shrink-0 text-muted-foreground" />
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="start" className="w-[244px] rounded-xl">
+            <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">切换知识库</DropdownMenuLabel>
+            {kbs.map((item) => (
+              <DropdownMenuItem
+                key={item.id}
+                onSelect={() => {
+                  switchKB(item.id)
+                  onNavigate?.()
+                }}
+              >
+                <span className={cn('size-2 shrink-0 rounded-full', KB_DOT[item.status])} aria-hidden />
+                <span className="min-w-0 flex-1 truncate">{item.name}</span>
+                {item.id === kbId && <Check className="size-3.5 shrink-0" />}
+              </DropdownMenuItem>
+            ))}
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onSelect={() => setCreateOpen(true)}>
+              <Plus className="size-4" />
+              <span>新建知识库</span>
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
       </div>
 
       {/* 主功能导航 */}
       <nav aria-label="主导航" className="shrink-0 space-y-0.5 px-2 pb-3">
-        <Link to="/" onClick={onNavigate} className={navItemClass(inNewChat && !activeChatId)}>
+        <Link to={basePath} onClick={onNavigate} className={navItemClass(inNewChat && !activeChatId)}>
           <SquarePen className="size-4 shrink-0 text-muted-foreground" />
           <span>新对话</span>
         </Link>
-        <Link to="/library" onClick={onNavigate} aria-current={inLibrary ? 'page' : undefined} className={navItemClass(inLibrary)}>
+        <Link to={`${basePath}/library`} onClick={onNavigate} aria-current={inLibrary ? 'page' : undefined} className={navItemClass(inLibrary)}>
           <BookOpen className="size-4 shrink-0 text-muted-foreground" />
           <span className="flex-1 truncate">知识库</span>
           {documents && documents.length > 0 && (
             <span className="tabular text-xs text-muted-foreground">{documents.length}</span>
           )}
         </Link>
-        <Link to="/diagnose" onClick={onNavigate} aria-current={inDiagnose ? 'page' : undefined} className={navItemClass(inDiagnose)}>
+        <Link to={`${basePath}/diagnose`} onClick={onNavigate} aria-current={inDiagnose ? 'page' : undefined} className={navItemClass(inDiagnose)}>
           <Stethoscope className="size-4 shrink-0 text-muted-foreground" />
           <span>体检</span>
+        </Link>
+        <Link to={`${basePath}/settings`} onClick={onNavigate} aria-current={inSettings ? 'page' : undefined} className={navItemClass(inSettings)}>
+          <Settings className="size-4 shrink-0 text-muted-foreground" />
+          <span>库设置</span>
         </Link>
       </nav>
 
@@ -149,11 +206,11 @@ export function SessionSidebar({ onNavigate, onCollapse }: Props) {
             )}
             <ul className="space-y-0.5">
               {sessions?.map((session) => {
-                const active = !inLibrary && !inDiagnose && session.session_id === activeChatId
+                const active = !inLibrary && !inDiagnose && !inSettings && session.session_id === activeChatId
                 return (
                   <li key={session.session_id} className="group relative">
                     <Link
-                      to={`/c/${session.session_id}`}
+                      to={`${basePath}/c/${session.session_id}`}
                       onClick={onNavigate}
                       aria-current={active ? 'page' : undefined}
                       className={cn(
@@ -185,6 +242,8 @@ export function SessionSidebar({ onNavigate, onCollapse }: Props) {
         <StatusPill />
         <ThemeToggle />
       </div>
+
+      <CreateKBDialog open={createOpen} onOpenChange={setCreateOpen} onCreated={() => onNavigate?.()} />
 
       <AlertDialog open={pendingDelete !== null} onOpenChange={(open) => !open && setPendingDelete(null)}>
         <AlertDialogContent>

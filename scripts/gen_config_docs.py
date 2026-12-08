@@ -35,7 +35,7 @@ GROUPS: list[tuple[str, str, list[str]]] = [
         "`.env`、`bm25_userdict.txt`、`eval_questions.json`、`.ragas_cache/`、`eval_results.*.json` 的位置也由它决定（它们不是 Settings 字段，没有单独的变量）。\n\n"
         "`RAG_HOME` 必须是真正的环境变量（shell / Docker 的 `ENV`），**不能写在 `.env` 里**——`.env` 自己的位置就依赖它。"
         "下表的路径变量建议写绝对路径：除 `RAG_WEB_DIST` 外，相对路径不会按 `RAG_HOME` 解析（而是相对进程当前目录）。",
-        ["data_dir", "db_dir", "meta_file", "index_info_file", "cache_dir", "db_path"],
+        ["data_dir", "db_dir", "meta_file", "index_info_file", "cache_dir", "db_path", "kb_root"],
     ),
     (
         "检索与拒答",
@@ -109,6 +109,7 @@ DESCRIPTIONS: dict[str, str] = {
     "index_info_file": "索引的 embedding 签名文件（提供方 / 模型 / 维度）。留空 = 与 `RAG_META_FILE` 同目录的 `.index_info.json`。",
     "cache_dir": "BM25 分词缓存目录。",
     "db_path": "内置 SQLite 数据库文件（对话会话、评测题集、体检报告都存在里面；WAL 模式，旁边会出现 `-wal` / `-shm` 文件）。留空 = `<RAG_HOME>/ragbase.db`，父目录不存在时自动创建；目录不可写时 `ragbase doctor` 报 ✗。",
+    "kb_root": "多知识库根目录：每个知识库独立存放于 `<RAG_KB_ROOT>/<kb_id>/`（含各自的 `data/`、向量库目录、入库元数据与 BM25 缓存）。留空 = `<RAG_HOME>/kbs`。",
     # 检索
     "mode": "默认召回方式：`vector` 仅向量、`bm25` 仅关键词、`hybrid` 两路 RRF 融合。",
     "retrieve_k": "精排前的候选数（混合检索是 RRF 融合后保留的条数；单路模式是该路取的条数）。",
@@ -180,6 +181,7 @@ DEFAULT_TEXT: dict[str, str] = {
     "index_info_file": "（空，即 `.index_info.json`，与 `RAG_META_FILE` 同目录）",
     "cache_dir": "`<RAG_HOME>/.bm25_cache`",
     "db_path": "（空，即 `<RAG_HOME>/ragbase.db`）",
+    "kb_root": "（空，即 `<RAG_HOME>/kbs`）",
     "qdrant_path": "`<RAG_HOME>/qdrant_db`",
     "web_dist": "`<RAG_HOME>/web/dist`（没有则用随包副本）",
     "embedding_base_url": "（空，回退 `RAG_LLM_BASE_URL`）",

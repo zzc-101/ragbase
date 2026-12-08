@@ -253,7 +253,7 @@ def test_mcp_protocol_and_tools():
             # tools/list
             tl = client.post("/mcp", json={"jsonrpc": "2.0", "id": 3, "method": "tools/list"})
             tool_names = [t["name"] for t in tl.json()["result"]["tools"]]
-            assert tool_names == ["search_knowledge", "get_neighbor_chunks", "list_documents"]
+            assert tool_names == ["list_knowledge_bases", "search_knowledge", "get_neighbor_chunks", "list_documents"]
 
             # list_documents
             ld = client.post("/mcp", json={"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "list_documents", "arguments": {}}})
@@ -287,7 +287,8 @@ def test_mcp_protocol_and_tools():
 
             # resources/list & resources/read (含中文书名 URL 编码)
             rl = client.post("/mcp", json={"jsonrpc": "2.0", "id": 8, "method": "resources/list"})
-            assert rl.json()["result"]["resources"][0]["uri"] == "ragbase://documents"
+            uris = [r["uri"] for r in rl.json()["result"]["resources"]]
+            assert "ragbase://knowledge-bases" in uris and "ragbase://documents" in uris
 
             rr_docs = client.post("/mcp", json={"jsonrpc": "2.0", "id": 9, "method": "resources/read", "params": {"uri": "ragbase://documents"}})
             docs_json = json.loads(rr_docs.json()["result"]["contents"][0]["text"])

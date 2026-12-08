@@ -1,4 +1,4 @@
-"""ragbase 命令行入口：init / models / doctor / serve / mcp / ingest / ask / chat / eval / diagnose / questions / migrate-store 子命令。
+"""ragbase 命令行入口：init / models / doctor / serve / mcp / kb / ingest / ask / chat / eval / diagnose / questions / migrate-store 子命令。
 
 - 子命令的重型依赖（torch、chromadb、qdrant-client、ragas 等）都在各自的处理函数里才导入，所以 `ragbase --help` 很快。
 - 数据、索引、.env 等默认位置都在项目主目录下：环境变量 RAG_HOME，未设置则为当前工作目录（见 ragbase.config）。
@@ -198,14 +198,118 @@ def _create_embeddings(settings):
     return create_embeddings(settings)
 
 
+def _resolve_cli_kb(kb_id: str | None, *, migrate: bool = False):
+    """解析命令行 --kb 参数，返回 (kb, kb_settings)。migrate=True 时自动迁移旧单库目录到 kbs/default/。"""
+    from ragbase.db import DatabaseError, open_database
+    from ragbase.kbs import KBNotFoundError, KBStore, KBValidationError, LayoutMigrationError, ensure_kb_layout, kb_settings
+
+    settings = get_settings()
+    if migrate:
+        try:
+            ensure_kb_layout(settings)
+        except LayoutMigrationError as exc:
+            print(f"错误：{exc}")
+            raise SystemExit(1)
+    try:
+        db = open_database(settings)
+    except DatabaseError as exc:
+        print(f"错误：{exc}")
+        raise SystemExit(1)
+    try:
+        kb = KBStore(db).resolve(kb_id)
+    except (KBNotFoundError, KBValidationError) as exc:
+        print(f"错误：{exc}")
+        raise SystemExit(1)
+    finally:
+        db.close()
+    return kb, kb_settings(settings, kb)
+
+
+def _cmd_kb_list(args) -> None:
+    from ragbase.db import DatabaseError, open_database
+    from ragbase.ingest.common import collection_count
+    from ragbase.kbs import KBStore, kb_settings
+
+    settings = get_settings()
+    try:
+        db = open_database(settings)
+    except DatabaseError as exc:
+        print(f"错误：{exc}")
+        raise SystemExit(1)
+    try:
+        kbs = KBStore(db).list()
+    finally:
+        db.close()
+    for kb in kbs:
+        count = collection_count(kb_settings(settings, kb))
+        desc = f"  {kb.description}" if kb.description else ""
+        print(f"{kb.id:<16} {kb.name}  [{kb.status}]  片段={count or 0}  切片={kb.chunk_size}/{kb.chunk_overlap}{desc}")
+
+
+def _cmd_kb_create(args) -> None:
+    from ragbase.db import DatabaseError, open_database
+    from ragbase.kbs import KBConflictError, KBStore, KBValidationError, kb_settings
+
+    settings = get_settings()
+    try:
+        db = open_database(settings)
+    except DatabaseError as exc:
+        print(f"错误：{exc}")
+        raise SystemExit(1)
+    try:
+        kb = KBStore(db).create(
+            name=args.name,
+            kb_id=args.id,
+            description=args.description or "",
+            chunk_size=args.chunk_size,
+            chunk_overlap=args.chunk_overlap,
+        )
+    except (KBValidationError, KBConflictError) as exc:
+        print(f"错误：{exc}")
+        raise SystemExit(1)
+    finally:
+        db.close()
+    kb_settings(settings, kb).data_dir.mkdir(parents=True, exist_ok=True)
+    print(f"已创建知识库：{kb.id}（{kb.name}），数据目录：{kb_settings(settings, kb).data_dir}")
+
+
+def _cmd_kb_delete(args) -> None:
+    from ragbase.db import DatabaseError, open_database
+    from ragbase.kbs import KBConflictError, KBNotFoundError, KBRegistry, KBStore
+
+    settings = get_settings()
+    try:
+        db = open_database(settings)
+    except DatabaseError as exc:
+        print(f"错误：{exc}")
+        raise SystemExit(1)
+    try:
+        store = KBStore(db)
+        kb = store.require(args.kb_id)
+        if not args.yes:
+            confirm = input(f"确认删除知识库「{kb.name}」（{kb.id}）及其全部文档、索引、会话和题集？请输入库名确认：").strip()
+            if confirm != kb.name:
+                print("已取消。")
+                return
+        registry = KBRegistry(settings, db, store)
+        registry.delete_kb(kb)
+        print(f"已删除知识库：{kb.id}（{kb.name}）")
+    except (KBNotFoundError, KBConflictError) as exc:
+        print(f"错误：{exc}")
+        raise SystemExit(1)
+    finally:
+        db.close()
+
+
 def _cmd_ingest(args) -> None:
+    kb, settings = _resolve_cli_kb(args.kb, migrate=True)
     if args.full:
-        _ingest_full()
+        _ingest_full(kb, settings)
     else:
-        _ingest_incremental()
+        _ingest_incremental(kb, settings)
 
 
-def _ingest_incremental() -> None:
+def _ingest_incremental(kb=None, settings=None) -> None:
     """增量构建：只处理新增 / 修改的文档，删除已不存在的；首次运行（库为空）等价于全量。"""
     from ragbase.ingest.service import print_progress, run_ingest
     from ragbase.vectorstores import create_vector_store
@@ -213,7 +317,9 @@ def _ingest_incremental() -> None:
     from ragbase.index_info import IndexMismatchError, IndexRecorder, ensure_index_compatible
     from ragbase.models.factory import provider_problems
 
-    settings = get_settings()
+    settings = settings or get_settings()
+    chunk_size = kb.chunk_size if kb is not None else 500
+    chunk_overlap = kb.chunk_overlap if kb is not None else 50
     problems = provider_problems(settings)
     if problems:
         print("错误：模型提供方配置有误：\n" + "\n".join(f"  - {text}" for text in problems))
@@ -233,6 +339,8 @@ def _ingest_incremental() -> None:
             settings.meta_file,
             progress=print_progress,
             before_write=recorder.begin,
+            chunk_size=chunk_size,
+            chunk_overlap=chunk_overlap,
         )
         if result.failed_files:
             print(f"\n有 {len(result.failed_files)} 个文件入库失败，其余文件已写入；修复后重新运行即可重试。")
@@ -244,7 +352,7 @@ def _ingest_incremental() -> None:
         raise SystemExit(1)
 
 
-def _ingest_full() -> None:
+def _ingest_full(kb=None, settings=None) -> None:
     """全量重建：先清空旧索引再重建。
 
     警告：会清空整个向量库（Chroma 集合 / Qdrant 集合）。HTTP 服务（ragbase serve）运行期间绝对不要运行它——
@@ -257,7 +365,9 @@ def _ingest_full() -> None:
     from ragbase.index_info import IndexRecorder
     from ragbase.models.factory import provider_problems
 
-    settings = get_settings()
+    settings = settings or get_settings()
+    chunk_size = kb.chunk_size if kb is not None else 500
+    chunk_overlap = kb.chunk_overlap if kb is not None else 50
     data_dir, meta_file = settings.data_dir, settings.meta_file
     docs_paths, skipped = list_documents(data_dir)
     if not docs_paths:
@@ -285,6 +395,7 @@ def _ingest_full() -> None:
         result = run_ingest(
             data_dir, store, recorder.wrap(embeddings.embed_documents), meta_file,
             progress=print_progress, before_write=recorder.begin,
+            chunk_size=chunk_size, chunk_overlap=chunk_overlap,
         )
     finally:
         store.close()
@@ -571,7 +682,7 @@ def build_parser() -> argparse.ArgumentParser:
         description="ragbase：本地 RAG 知识库（项目主目录由环境变量 RAG_HOME 指定，默认当前目录）",
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
-    sub = parser.add_subparsers(dest="command", metavar="{init,models,doctor,serve,ingest,ask,chat,eval,diagnose,questions,migrate-store}", required=True)
+    sub = parser.add_subparsers(dest="command", metavar="{init,models,doctor,serve,mcp,kb,ingest,ask,chat,eval,diagnose,questions,migrate-store}", required=True)
 
     init = sub.add_parser(
         "init",
@@ -627,6 +738,7 @@ def build_parser() -> argparse.ArgumentParser:
             "服务（ragbase serve）运行时请用 POST /ingest，不要同时运行本命令。"
         ),
     )
+    ingest.add_argument("--kb", default=None, help="目标知识库 ID（单库时可省略）")
     ingest.add_argument(
         "--full",
         action="store_true",
@@ -799,6 +911,22 @@ def build_parser() -> argparse.ArgumentParser:
         help="单次 MCP 请求超时秒数（默认 60）",
     )
     mcp_cmd.set_defaults(func=_cmd_mcp)
+
+    kb_cmd = sub.add_parser("kb", help="管理知识库（list / create / delete）")
+    kb_sub = kb_cmd.add_subparsers(dest="kb_command", metavar="{list,create,delete}", required=True)
+    kb_list = kb_sub.add_parser("list", help="列出全部知识库")
+    kb_list.set_defaults(func=_cmd_kb_list)
+    kb_create = kb_sub.add_parser("create", help="新建知识库")
+    kb_create.add_argument("name", help="知识库展示名（唯一）")
+    kb_create.add_argument("--id", default=None, help="可选 slug（默认自动生成）")
+    kb_create.add_argument("--description", default="", help="知识库简介")
+    kb_create.add_argument("--chunk-size", type=int, default=500, help="切片大小（100~2000，默认 500）")
+    kb_create.add_argument("--chunk-overlap", type=int, default=50, help="切片重叠（默认 50）")
+    kb_create.set_defaults(func=_cmd_kb_create)
+    kb_delete = kb_sub.add_parser("delete", help="删除知识库及其全部数据")
+    kb_delete.add_argument("kb_id", help="要删除的知识库 ID")
+    kb_delete.add_argument("--yes", action="store_true", help="跳过交互确认")
+    kb_delete.set_defaults(func=_cmd_kb_delete)
     return parser
 
 

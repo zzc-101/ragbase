@@ -14,6 +14,7 @@ import { ApiError, describeChatError, describeErrorCode, getSession, openChatStr
 import { messagesFromHistory, uid, type ChatMessage, type ToolStep } from '@/lib/chat-types'
 import { chatEvents } from '@/lib/sse'
 import { queryKeys, useDocuments } from './queries'
+import { useKB } from './useKB'
 
 interface ChatContextValue {
   sessionId: string | undefined
@@ -41,6 +42,7 @@ const markDone = (steps: ToolStep[]): ToolStep[] =>
 export function ChatProvider({ children }: { children: ReactNode }) {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
+  const { kbId, basePath } = useKB()
   const documents = useDocuments()
 
   const [messages, setMessages] = useState<ChatMessage[]>([])
@@ -55,6 +57,20 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   const sourcesRef = useRef<string[]>([])
   const cacheRef = useRef(new Map<string, ChatMessage[]>())
   const loadTokenRef = useRef(0)
+  const prevKbRef = useRef(kbId)
+
+  // 切换知识库时清空当前对话状态和已选书目
+  useEffect(() => {
+    if (prevKbRef.current !== kbId) {
+      prevKbRef.current = kbId
+      controllerRef.current?.abort()
+      sessionIdRef.current = undefined
+      setSessionIdState(undefined)
+      setMessages([])
+      setSelectedSources([])
+      setHistoryError(null)
+    }
+  }, [kbId])
 
   // 已选范围里去掉已被删除的书（否则后端会因未知书名返回 400）
   const validSources = useMemo(() => {
@@ -113,11 +129,12 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         const response = await openChatStream(
           { session_id: sessionIdRef.current, message, sources: sources.length ? sources : undefined },
           controller.signal,
+          kbId,
         )
         for await (const event of chatEvents(response.body!)) {
           if (event.type === 'session') {
             setSessionId(event.session_id)
-            if (!window.location.pathname.startsWith('/c/')) navigate(`/c/${event.session_id}`, { replace: true })
+            if (!window.location.pathname.includes('/c/')) navigate(`${basePath}/c/${event.session_id}`, { replace: true })
           } else if (event.type === 'tool_call') {
             cancelFrame()
             content = '' // 调用工具之前模型说的话不是最终回答
@@ -165,10 +182,10 @@ export function ChatProvider({ children }: { children: ReactNode }) {
           controllerRef.current = null
           setStreaming(false)
         }
-        void queryClient.invalidateQueries({ queryKey: queryKeys.sessions })
+        void queryClient.invalidateQueries({ queryKey: queryKeys.sessions(kbId) })
       }
     },
-    [navigate, queryClient, setSessionId],
+    [navigate, queryClient, setSessionId, kbId, basePath],
   )
 
   const stop = useCallback(() => controllerRef.current?.abort(), [])

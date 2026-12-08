@@ -101,7 +101,7 @@ def test_diagnose_flow_report_history_and_delete():
         response = client.post("/diagnose", json={"mode": "bm25"})
         assert response.status_code == 202, response.text
         accepted = response.json()
-        assert set(accepted) == {"job_id", "status", "total", "done", "report_id", "error", "started_at", "finished_at"}
+        assert set(accepted) == {"job_id", "kb_id", "status", "total", "done", "report_id", "error", "started_at", "finished_at"}
         assert accepted["total"] == 2
         job = _wait_job(client, accepted["job_id"])
         assert job["status"] == "succeeded" and job["error"] is None, job

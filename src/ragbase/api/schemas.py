@@ -155,6 +155,8 @@ class HealthResponse(BaseModel):
     llm_model: str | None = Field(description="回答模型名（RAG_LLM_MODEL）；未配置为 null")
     agent_ready: bool = Field(description="对话 Agent（/chat）是否就绪；大模型未配置或索引缺失时为 false")
     auth_required: bool = Field(False, description="是否启用了接口鉴权（设置了 RAG_API_KEY）")
+    kb_id: str | None = Field(None, description="当前查询的知识库 ID")
+    models_loaded: bool = Field(False, description="进程内共享模型是否已加载")
 
 
 class LivenessResponse(BaseModel):
@@ -177,6 +179,7 @@ class DocumentsResponse(BaseModel):
 
 class JobResponse(BaseModel):
     job_id: str
+    kb_id: str = "default"
     status: Literal["pending", "running", "succeeded", "failed"]
     files_total: int = 0
     files_done: int = 0
@@ -267,6 +270,7 @@ class DiagnoseRequest(BaseModel):
 
 class DiagnoseJobResponse(BaseModel):
     job_id: str
+    kb_id: str = "default"
     status: Literal["pending", "running", "succeeded", "failed"]
     total: int = Field(0, description="本次体检的题数（去重、按 limit 截取之后）")
     done: int = Field(0, description="已测完的题数")
@@ -330,6 +334,92 @@ class NeighborsResponse(BaseModel):
     target_chunk_id: str
     source: str = Field(description="来源文件名（不含目录）")
     chunks: list[NeighborChunk] = Field(description="按文档原始顺序排列的片段列表（含目标片段及其前后文）")
+
+
+class KnowledgeBaseInfo(BaseModel):
+    id: str
+    name: str
+    description: str = ""
+    collection: str
+    chunk_size: int
+    chunk_overlap: int
+    min_score: float | None = None
+    context_min_score: float | None = None
+    status: Literal["ready", "rebuilding", "error"]
+    last_error: str | None = None
+    chunk_count: int | None = Field(None, description="向量库当前片段数；未建索引为 0 或 null")
+    created_at: str
+    updated_at: str
+
+
+class KnowledgeBaseListResponse(BaseModel):
+    items: list[KnowledgeBaseInfo]
+
+
+class KnowledgeBaseCreate(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    id: str | None = Field(None, description="可选 slug（小写字母/数字/-/_）；留空由服务端生成")
+    name: str = Field(min_length=1, max_length=64, description="知识库展示名（唯一）")
+    description: str = Field("", max_length=500, description="简介（会注入对话 Agent 系统提示词）")
+    chunk_size: int = Field(500, ge=100, le=2000)
+    chunk_overlap: int = Field(50, ge=0, le=1999)
+    min_score: float | None = Field(None, ge=0, le=1)
+    context_min_score: float | None = Field(None, ge=0, le=1)
+
+
+class KnowledgeBaseUpdate(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    name: str | None = Field(None, min_length=1, max_length=64)
+    description: str | None = Field(None, max_length=500)
+    chunk_size: int | None = Field(None, ge=100, le=2000)
+    chunk_overlap: int | None = Field(None, ge=0, le=1999)
+    min_score: float | None = Field(None, ge=0, le=1)
+    context_min_score: float | None = Field(None, ge=0, le=1)
+
+
+class KnowledgeBaseUpdateResponse(KnowledgeBaseInfo):
+    rebuild_required: bool = Field(False, description="是否改动了切片参数，需要重建索引才生效")
+
+
+class KnowledgeBaseDeleteResponse(BaseModel):
+    id: str
+    deleted: bool
+
+
+class ChunkPreviewRequest(BaseModel):
+    document: str | None = Field(None, description="库内文件名；留空则取第一个文档")
+    chunk_size: int = Field(500, ge=100, le=2000)
+    chunk_overlap: int = Field(50, ge=0, le=1999)
+    sample_limit: int = Field(8, ge=1, le=20)
+
+
+class ChunkPreviewSample(BaseModel):
+    index: int
+    length: int
+    page: int | None = None
+    heading_path: str | None = None
+    text: str
+
+
+class ChunkPreviewLengthStats(BaseModel):
+    min: int
+    p50: int
+    p90: int
+    max: int
+
+
+class ChunkPreviewResponse(BaseModel):
+    document: str
+    chunk_size: int
+    chunk_overlap: int
+    chunk_count: int
+    heading_chunks: int
+    empty_removed: int
+    duplicate_removed: int
+    length_stats: ChunkPreviewLengthStats
+    samples: list[ChunkPreviewSample]
 
 
 class ErrorResponse(BaseModel):

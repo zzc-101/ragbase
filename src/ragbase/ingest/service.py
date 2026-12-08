@@ -28,6 +28,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from ragbase.ingest.parser import list_documents
+from ragbase.ingest.splitter import DEFAULT_CHUNK_OVERLAP, DEFAULT_CHUNK_SIZE
 from ragbase.vectorstores.base import VectorStore, clean_metadata
 from ragbase.ingest.common import (
     build_ingest_meta,
@@ -99,13 +100,22 @@ def delete_file_chunks(store: VectorStore, fid: str | None = None, sources: list
     return delete_chunk_ids(store, store.ids_where(fid=fid, sources=sources), lock)
 
 
-def _index_file(path: Path, fid: str, store: VectorStore, embed_fn, lock, batch_size: int) -> tuple[int, int, dict]:
+def _index_file(
+    path: Path,
+    fid: str,
+    store: VectorStore,
+    embed_fn,
+    lock,
+    batch_size: int,
+    chunk_size: int = DEFAULT_CHUNK_SIZE,
+    chunk_overlap: int = DEFAULT_CHUNK_OVERLAP,
+) -> tuple[int, int, dict]:
     """解析并写入一个文件，返回 (新增片段数, 删除的陈旧片段数, 预处理报告)。
 
     先 upsert 新片段（ID 稳定，同 ID 覆盖），最后才删除不再存在的旧片段，
     所以重建某个文件期间它的内容始终可被检索。
     """
-    texts, metadatas, ids, report = prepare_file_chunks(path)
+    texts, metadatas, ids, report = prepare_file_chunks(path, chunk_size=chunk_size, chunk_overlap=chunk_overlap)
     old_ids = store.ids_where(fid=fid)
     for start in range(0, len(texts), batch_size):
         end = start + batch_size
@@ -136,6 +146,8 @@ def run_ingest(
     progress=None,
     batch_size: int = EMBED_BATCH_SIZE,
     before_write=None,
+    chunk_size: int = DEFAULT_CHUNK_SIZE,
+    chunk_overlap: int = DEFAULT_CHUNK_OVERLAP,
 ) -> IngestResult:
     """增量入库：新增 / 修改的文件重新索引，已删除的文件移除片段。
 
@@ -156,7 +168,7 @@ def run_ingest(
         result.total_chunks = store.count()
         return result
 
-    cur_meta = build_ingest_meta(docs_paths)
+    cur_meta = build_ingest_meta(docs_paths, chunk_size=chunk_size, chunk_overlap=chunk_overlap)
     to_add, deleted, result.unchanged, result.reason = plan_changes(old_meta, cur_meta, store.count())
     result.files_total = len(to_add) + len(deleted)
     notify(
@@ -200,7 +212,16 @@ def run_ingest(
             new_meta.pop(fid, None)  # 处理期间不认为它是最新的：失败时下次会重试
             result.changed = True
             try:
-                added, stale, report = _index_file(data_dir / name, fid, store, embed_fn, lock, batch_size)
+                added, stale, report = _index_file(
+                    data_dir / name,
+                    fid,
+                    store,
+                    embed_fn,
+                    lock,
+                    batch_size,
+                    chunk_size=chunk_size,
+                    chunk_overlap=chunk_overlap,
+                )
             except Exception as exc:
                 logger.exception("文件入库失败：%s", name)
                 result.failed_files[name] = f"{type(exc).__name__}: {exc}"
@@ -235,6 +256,103 @@ def delete_document(
     if meta.pop(fid, None) is not None:
         save_ingest_meta(meta, meta_path)
     return count
+
+
+def rebuild_index(
+    data_dir: Path,
+    store: VectorStore,
+    embed_fn,
+    meta_path: Path,
+    index_info_path: Path | None = None,
+    lock=None,
+    progress=None,
+    batch_size: int = EMBED_BATCH_SIZE,
+    before_write=None,
+    chunk_size: int = DEFAULT_CHUNK_SIZE,
+    chunk_overlap: int = DEFAULT_CHUNK_OVERLAP,
+) -> IngestResult:
+    """清空指定向量库集合并按给定切片参数全量重建索引。"""
+    lock_ctx = nullcontext() if lock is None else lock
+    with lock_ctx:
+        store.reset()
+    Path(meta_path).unlink(missing_ok=True)
+    if index_info_path is not None:
+        Path(index_info_path).unlink(missing_ok=True)
+    result = run_ingest(
+        data_dir=data_dir,
+        store=store,
+        embed_fn=embed_fn,
+        meta_path=meta_path,
+        lock=lock,
+        progress=progress,
+        batch_size=batch_size,
+        before_write=before_write,
+        chunk_size=chunk_size,
+        chunk_overlap=chunk_overlap,
+    )
+    result.changed = True
+    return result
+
+
+def preview_chunks(
+    data_dir: Path,
+    document: str | None = None,
+    chunk_size: int = DEFAULT_CHUNK_SIZE,
+    chunk_overlap: int = DEFAULT_CHUNK_OVERLAP,
+    sample_limit: int = 8,
+) -> dict:
+    """只读切片预览：解析、清洗、切分单个文档，不向量化、不写索引、不加载模型。"""
+    docs_paths, _ = list_documents(Path(data_dir))
+    if not docs_paths:
+        raise FileNotFoundError("当前知识库还没有可预览的文档")
+    if document:
+        matches = [p for p in docs_paths if p.name == document]
+        if not matches:
+            raise FileNotFoundError(f"文档不存在：{document}")
+        target = matches[0]
+    else:
+        target = docs_paths[0]
+
+    texts, metadatas, _ids, report = prepare_file_chunks(
+        target, chunk_size=chunk_size, chunk_overlap=chunk_overlap
+    )
+    lengths = sorted(len(t) for t in texts)
+    if lengths:
+        def _pct(p: float) -> int:
+            idx = min(len(lengths) - 1, max(0, int(round((len(lengths) - 1) * p))))
+            return lengths[idx]
+        length_stats = {
+            "min": lengths[0],
+            "p50": _pct(0.5),
+            "p90": _pct(0.9),
+            "max": lengths[-1],
+        }
+    else:
+        length_stats = {"min": 0, "p50": 0, "p90": 0, "max": 0}
+
+    samples = []
+    for idx, (text, meta) in enumerate(zip(texts[:sample_limit], metadatas[:sample_limit])):
+        page = meta.get("page")
+        samples.append({
+            "index": idx,
+            "length": len(text),
+            "page": page + 1 if isinstance(page, int) else None,
+            "heading_path": meta.get("heading_path") or None,
+            "text": text,
+        })
+
+    splitting = report["splitting"]
+    return {
+        "document": target.name,
+        "chunk_size": chunk_size,
+        "chunk_overlap": chunk_overlap,
+        "chunk_count": len(texts),
+        "heading_chunks": report["heading_chunks"],
+        "empty_removed": splitting["empty_chunks_removed"],
+        "duplicate_removed": splitting["duplicate_chunks_removed"],
+        "length_stats": length_stats,
+        "samples": samples,
+    }
 
 
 def print_progress(event: str, **info) -> None:

@@ -209,6 +209,7 @@ class Settings(BaseSettings):
     db_dir: Path = Field(default_factory=lambda: project_home() / "chroma_db")  # Chroma 持久化目录（RAG_VECTOR_STORE=chroma 时用）
     meta_file: Path = Field(default_factory=lambda: project_home() / ".ingest_meta.json")  # 增量入库的文件指纹
     db_path: Path | None = None  # 内置 SQLite 数据库文件（会话、题集、体检报告）；留空 = <主目录>/ragbase.db，用 db_file() 取最终位置
+    kb_root: Path | None = None  # 多知识库根目录；留空 = <主目录>/kbs（或与 db_path 同目录的 kbs），用 kb_root_dir() 取最终位置
     index_info_file: Path | None = None  # 索引的 embedding 签名（提供方 / 模型 / 维度）；留空 = 与 meta_file 同目录的 .index_info.json
     cache_dir: Path = Field(default_factory=lambda: project_home() / ".bm25_cache")  # BM25 分词缓存
     web_dist: Path = Field(default_factory=default_web_dist)  # 前端构建产物：默认 <主目录>/web/dist，没有则用随包的副本；相对路径按主目录解析，目录存在时由 API 服务托管
@@ -274,7 +275,7 @@ class Settings(BaseSettings):
     def _blank_api_url_to_none(cls, value):
         return (value.strip() or None) if isinstance(value, str) else value
 
-    @field_validator("embedding_dimensions", "embedding_timeout", "embedding_max_retries", "reranker_timeout", "reranker_max_retries", "index_info_file", "db_path", "llm_max_tokens", mode="before")
+    @field_validator("embedding_dimensions", "embedding_timeout", "embedding_max_retries", "reranker_timeout", "reranker_max_retries", "index_info_file", "db_path", "kb_root", "llm_max_tokens", mode="before")
     @classmethod
     def _blank_number_to_none(cls, value):
         return (value.strip() or None) if isinstance(value, str) else value
@@ -367,6 +368,15 @@ class Settings(BaseSettings):
     def index_info_path(self) -> Path:
         """索引 embedding 签名文件的位置：RAG_INDEX_INFO_FILE，缺省与 meta_file 同目录（默认即 <主目录>/.index_info.json）。"""
         return self.index_info_file or self.meta_file.with_name(".index_info.json")
+
+    def kb_root_dir(self) -> Path:
+        """多知识库根目录：设了 RAG_KB_ROOT 用它（相对路径按主目录解析）；否则若显式设了 db_path 则放其同级 kbs/，否则 <主目录>/kbs。"""
+        if self.kb_root is not None:
+            return self.kb_root if self.kb_root.is_absolute() else project_home() / self.kb_root
+        if self.db_path is not None:
+            resolved_db = self.db_path if self.db_path.is_absolute() else project_home() / self.db_path
+            return resolved_db.parent / "kbs"
+        return project_home() / "kbs"
 
     @property
     def uses_local_embedding(self) -> bool:

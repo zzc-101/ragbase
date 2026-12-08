@@ -7,7 +7,7 @@ from pathlib import Path
 from ragbase.config import DEFAULT_COLLECTION, Settings, get_settings, load_env
 from ragbase.ingest.cleaner import clean_documents
 from ragbase.ingest.parser import load_document
-from ragbase.ingest.splitter import split_documents
+from ragbase.ingest.splitter import DEFAULT_CHUNK_OVERLAP, DEFAULT_CHUNK_SIZE, split_documents
 from ragbase.ingest.toc import pdf_page_headings
 
 load_env()  # 载入项目主目录（RAG_HOME，默认当前目录）下的 .env
@@ -16,15 +16,24 @@ COLLECTION = DEFAULT_COLLECTION  # 默认集合名；实际生效的取 settings
 INGEST_PIPELINE_VERSION = "3"  # 解析/清洗/切分/章节标题规则变化时递增（3：PDF 片段加 heading_path）
 
 
-def file_fingerprint(path: Path) -> str:
-    """计算文件指纹：路径 + 大小 + 修改时间。
+def file_fingerprint(
+    path: Path,
+    chunk_size: int = DEFAULT_CHUNK_SIZE,
+    chunk_overlap: int = DEFAULT_CHUNK_OVERLAP,
+) -> str:
+    """计算文件指纹：流水线版本 +（非默认切片参数）+ 文件名 + 大小 + 修改时间。
 
-    用于判断文件是否有变化（增删改检测）。
-    不用内容哈希是因为大文件读一遍太慢，mtime+size 足够检测改动。
+    用于判断文件或切片参数是否有变化（增删改检测）。
+    默认切片参数（500 / 50）保持与旧版一致的格式，避免旧库升级后触发无谓的全量重建。
     """
     stat = path.stat()
+    chunk_part = (
+        f"{chunk_size}|{chunk_overlap}|"
+        if (chunk_size, chunk_overlap) != (DEFAULT_CHUNK_SIZE, DEFAULT_CHUNK_OVERLAP)
+        else ""
+    )
     raw = (
-        f"{INGEST_PIPELINE_VERSION}|{path.name}|"
+        f"{INGEST_PIPELINE_VERSION}|{chunk_part}{path.name}|"
         f"{stat.st_size}|{int(stat.st_mtime)}"
     )
     return hashlib.md5(raw.encode()).hexdigest()
@@ -40,10 +49,14 @@ def chunk_id(file_idx: str, chunk_index: int) -> str:
     return f"{file_idx}_{chunk_index}"
 
 
-def build_ingest_meta(paths: list[Path]) -> dict:
+def build_ingest_meta(
+    paths: list[Path],
+    chunk_size: int = DEFAULT_CHUNK_SIZE,
+    chunk_overlap: int = DEFAULT_CHUNK_OVERLAP,
+) -> dict:
     """生成当前文档集合的增量索引元数据。"""
     return {
-        file_id(path): {"name": path.name, "fp": file_fingerprint(path)}
+        file_id(path): {"name": path.name, "fp": file_fingerprint(path, chunk_size, chunk_overlap)}
         for path in paths
     }
 
@@ -90,14 +103,18 @@ def collection_count(settings: Settings | None = None) -> int | None:
     return store_count(settings)
 
 
-def prepare_file_chunks(path: Path):
+def prepare_file_chunks(
+    path: Path,
+    chunk_size: int = DEFAULT_CHUNK_SIZE,
+    chunk_overlap: int = DEFAULT_CHUNK_OVERLAP,
+):
     """编排解析、清洗和切分，返回向量库载荷（文本、元数据、ID）及预处理报告。"""
     fid = file_id(path)
     parsed_documents = load_document(path)
     # PDF 书签 -> 每页章节路径；其他格式暂无章节信息
     page_headings = pdf_page_headings(path) if path.suffix.lower() == ".pdf" else []
     cleaned_documents, cleaning_report = clean_documents(parsed_documents)
-    chunks, splitting_report = split_documents(cleaned_documents)
+    chunks, splitting_report = split_documents(cleaned_documents, chunk_size=chunk_size, chunk_overlap=chunk_overlap)
     texts, metadatas, ids = [], [], []
     for index, chunk in enumerate(chunks):
         metadata = dict(chunk.metadata)

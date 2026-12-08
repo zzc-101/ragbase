@@ -53,7 +53,15 @@ class ChatStore:
 
     # ---------------------------------------------------------------- 会话摘要
 
-    def record_turn(self, session_id: str, first_message: str, added_messages: int, committed_citations: int, now: float) -> None:
+    def record_turn(
+        self,
+        session_id: str,
+        first_message: str,
+        added_messages: int,
+        committed_citations: int,
+        now: float,
+        kb_id: str = "default",
+    ) -> None:
         """一轮成功结束后调用：首轮插入（标题取首条用户消息并固定），之后累加 message_count、更新 updated_at 和已提交编号。"""
         with self.db.transaction() as conn:
             updated = conn.execute(
@@ -62,17 +70,30 @@ class ChatStore:
             ).rowcount
             if not updated:
                 conn.execute(
-                    "INSERT INTO chat_sessions (session_id, title, created_at, updated_at, message_count, committed_citations) "
-                    "VALUES (?, ?, ?, ?, ?, ?)",
-                    (session_id, make_title(first_message), now, now, added_messages, committed_citations),
+                    "INSERT INTO chat_sessions (session_id, kb_id, title, created_at, updated_at, message_count, committed_citations) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (session_id, kb_id, make_title(first_message), now, now, added_messages, committed_citations),
                 )
 
-    def list_sessions(self) -> list[dict]:
-        """[{session_id, title, updated_at(epoch 秒), message_count}]，按最近使用倒序。"""
-        rows = self.db.query(
-            "SELECT session_id, title, updated_at, message_count FROM chat_sessions ORDER BY updated_at DESC, session_id"
-        )
+    def list_sessions(self, kb_id: str | None = None) -> list[dict]:
+        """[{session_id, title, updated_at(epoch 秒), message_count, kb_id}]，按最近使用倒序。"""
+        if kb_id is not None:
+            rows = self.db.query(
+                "SELECT session_id, title, updated_at, message_count, kb_id FROM chat_sessions "
+                "WHERE kb_id = ? ORDER BY updated_at DESC, session_id",
+                (kb_id,),
+            )
+        else:
+            rows = self.db.query(
+                "SELECT session_id, title, updated_at, message_count, kb_id FROM chat_sessions "
+                "ORDER BY updated_at DESC, session_id"
+            )
         return [dict(row) for row in rows]
+
+    def get_kb_id(self, session_id: str) -> str | None:
+        """查询会话所属知识库 ID；会话不存在返回 None。"""
+        rows = self.db.query("SELECT kb_id FROM chat_sessions WHERE session_id = ?", (session_id,))
+        return rows[0]["kb_id"] if rows else None
 
     def exists(self, session_id: str) -> bool:
         return bool(self.db.query("SELECT 1 FROM chat_sessions WHERE session_id = ?", (session_id,)))

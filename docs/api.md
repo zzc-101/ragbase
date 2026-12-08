@@ -403,6 +403,20 @@ curl -s -X POST http://127.0.0.1:8000/search -H 'Content-Type: application/json'
 
 过滤后没有命中则判定拒答。
 
+## 知识库管理（多知识库）
+
+所有检索、问答、对话、文档、题集、体检和邻接片段接口均支持可选查询参数 `?kb=<kb_id>`：单库时省略则自动使用唯一的库；多库时省略返回 `400` 并列出可选 ID；未知库返回 `404`；重建中的库返回 `409`。命令行支持 `ragbase kb list|create|delete` 与 `ragbase ingest --kb <kb_id>`。
+
+| 接口 | 说明 |
+| --- | --- |
+| `GET /knowledge-bases` | 列出全部知识库（ID、名称、简介、状态、片段数、切片参数） |
+| `POST /knowledge-bases` | 新建知识库（`name` 必填唯一，可选 `id`、`description`、`chunk_size`、`chunk_overlap`） |
+| `GET /knowledge-bases/{kb_id}` | 查看单个知识库详情 |
+| `PATCH /knowledge-bases/{kb_id}` | 修改名称、简介、切片参数或阈值覆盖；改切片参数返回 `rebuild_required: true`，不自动重建 |
+| `DELETE /knowledge-bases/{kb_id}` | 删除知识库及其全部文档、索引、会话、题集与体检报告（需传 `?confirm=<库名>`，不可删除最后一个库） |
+| `POST /knowledge-bases/{kb_id}/chunk-preview` | 只读切片预览（不向量化、不写索引、不加载模型） |
+| `POST /knowledge-bases/{kb_id}/rebuild` | 按当前库级切片参数清空并全量重建该库索引（`202` + 任务 ID；重建期间该库返回 `409`，其他库不受影响） |
+
 ## 邻接片段与 MCP
 
 | 接口 | 说明 |

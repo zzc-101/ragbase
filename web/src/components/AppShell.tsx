@@ -5,6 +5,7 @@ import { SessionSidebar } from '@/components/chat/SessionSidebar'
 import { Button } from '@/components/ui/button'
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from '@/components/ui/sheet'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import { useKB } from '@/hooks/useKB'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
 import { safeStorage } from '@/lib/storage'
 import { cn } from '@/lib/utils'
@@ -29,6 +30,7 @@ export function useShell() {
 /** 侧边栏收起或移动端时，在页面左上角展示“展开侧栏 + 新对话”按钮（ChatGPT 风格）。 */
 export function SidebarTrigger({ showNewChat = true }: { showNewChat?: boolean }) {
   const { sidebarHidden, openSidebar } = useShell()
+  const { basePath } = useKB()
   if (!sidebarHidden) return null
   return (
     <div className="flex items-center gap-0.5">
@@ -50,7 +52,7 @@ export function SidebarTrigger({ showNewChat = true }: { showNewChat?: boolean }
         <Tooltip>
           <TooltipTrigger asChild>
             <Button asChild variant="ghost" size="icon-sm" className="text-muted-foreground hover:text-foreground">
-              <Link to="/" aria-label="新对话">
+              <Link to={basePath} aria-label="新对话">
                 <SquarePen className="size-[18px]" />
               </Link>
             </Button>

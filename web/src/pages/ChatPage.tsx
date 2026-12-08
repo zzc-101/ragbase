@@ -10,12 +10,14 @@ import { Button } from '@/components/ui/button'
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from '@/components/ui/sheet'
 import { useHealth, useSessions } from '@/hooks/queries'
 import { useChat } from '@/hooks/useChat'
+import { useKB } from '@/hooks/useKB'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
 import { cn } from '@/lib/utils'
 
 export function ChatPage() {
   const { sessionId: routeId } = useParams()
   const navigate = useNavigate()
+  const { kb, basePath } = useKB()
   const chat = useChat()
   const { data: sessions } = useSessions()
   const { data: health } = useHealth()
@@ -52,7 +54,7 @@ export function ChatPage() {
   const onOpenSources = useCallback((messageId: string) => openSources(messageId, null), [openSources])
 
   const title = sessions?.find((s) => s.session_id === chat.sessionId)?.title
-  const heading = title ?? (health?.llm_model ? health.llm_model : 'ragbase')
+  const heading = title ?? kb?.name ?? (health?.llm_model ? health.llm_model : 'ragbase')
   const empty = chat.messages.length === 0
   const agentDown = health && !(health.status === 'ok' && health.agent_ready)
   const citationCount = shown?.citations.length ?? 0
@@ -111,7 +113,7 @@ export function ChatPage() {
         ) : chat.historyError ? (
           <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 text-center">
             <p className="max-w-sm text-sm text-muted-foreground">{chat.historyError}</p>
-            <Button variant="outline" size="sm" onClick={() => navigate('/')}>
+            <Button variant="outline" size="sm" onClick={() => navigate(basePath)}>
               开始新对话
             </Button>
           </div>

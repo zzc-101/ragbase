@@ -59,6 +59,8 @@ from ragbase.api.schemas import (
     AskResponse,
     ChatRequest,
     ChatResponse,
+    ChunkPreviewRequest,
+    ChunkPreviewResponse,
     DeleteResponse,
     DiagnoseJobResponse,
     DiagnoseRequest,
@@ -66,8 +68,14 @@ from ragbase.api.schemas import (
     DocumentsResponse,
     ErrorResponse,
     HealthResponse,
-    LivenessResponse,
     JobResponse,
+    KnowledgeBaseCreate,
+    KnowledgeBaseDeleteResponse,
+    KnowledgeBaseInfo,
+    KnowledgeBaseListResponse,
+    KnowledgeBaseUpdate,
+    KnowledgeBaseUpdateResponse,
+    LivenessResponse,
     ModelInfo,
     NeighborsResponse,
     QuestionCreate,
@@ -102,7 +110,17 @@ from ragbase.evaluation.questions import QuestionStore, QuestionValidationError
 from ragbase.index_info import IndexRecorder
 from ragbase.ingest.parser import LEGACY_EXTS, SUPPORTED_EXTS, sanitize_filename
 from ragbase.ingest.jobs import BusyLock, IngestJobManager, JobRunningError, progress_handler
-from ragbase.ingest.service import delete_document, run_ingest
+from ragbase.ingest.service import delete_document, preview_chunks, rebuild_index, run_ingest
+from ragbase.kbs import (
+    DEFAULT_KB_ID,
+    KBConflictError,
+    KBNotFoundError,
+    KBRegistry,
+    KBStore,
+    KBValidationError,
+    KnowledgeBase,
+    ensure_kb_layout,
+)
 from ragbase.logging_setup import request_id_var, setup_logging
 from ragbase.ingest.common import collection_count
 from ragbase.mcp.server import MCPServer, PARSE_ERROR
@@ -159,10 +177,22 @@ def _make_chat_service(chat_factory, pipeline: RAGPipeline, settings: Settings, 
     return chat_factory(pipeline, settings)
 
 
-def default_ingest_fn(pipeline: RAGPipeline, settings: Settings, progress):
+def default_ingest_fn(
+    pipeline: RAGPipeline,
+    settings: Settings,
+    progress,
+    *,
+    chunk_size: int | None = None,
+    chunk_overlap: int | None = None,
+):
     """真实入库：向量化用流水线里同一个 embedding（本地模型或云端 API），每个批次持 pipeline.lock；同时登记索引的 embedding 签名。"""
     store = pipeline.retriever.store
     recorder = IndexRecorder(settings, store)
+    kwargs = {}
+    if chunk_size is not None:
+        kwargs["chunk_size"] = chunk_size
+    if chunk_overlap is not None:
+        kwargs["chunk_overlap"] = chunk_overlap
     return run_ingest(
         settings.data_dir,
         store,
@@ -171,6 +201,7 @@ def default_ingest_fn(pipeline: RAGPipeline, settings: Settings, progress):
         lock=pipeline.lock,
         progress=progress,
         before_write=recorder.begin,
+        **kwargs,
     )
 
 
@@ -275,13 +306,13 @@ def create_app(pipeline_factory=None, settings: Settings | None = None, ingest_f
     chat_factory(pipeline, settings[, db=Database]) -> ChatService | None（声明了 db 参数的工厂会收到应用打开的数据库，用它持久化会话），
     测试里可注入假实现避免加载模型 / 真实入库 / 调用大模型。"""
     settings = settings or get_settings()
-    pipeline_factory = pipeline_factory or default_pipeline_factory
+    custom_pipeline_factory = pipeline_factory
     ingest_fn = ingest_fn or default_ingest_fn
-    chat_factory = chat_factory or default_chat_factory
+    custom_chat_factory = chat_factory
     setup_logging(settings.log_level)
     max_upload_bytes = settings.max_upload_mb * 1024 * 1024
     api_key = settings.api_key  # None = 鉴权关闭
-    busy = BusyLock()  # 入库、删除文档、体检共用：同一时刻只能有一个
+    busy = BusyLock()  # 兼容默认锁；多库模式下优先使用每库独立的 registry.busy_lock(kb.id)
     jobs = IngestJobManager(busy)
     diagnose_jobs = DiagnoseJobManager(busy)
 
@@ -289,38 +320,31 @@ def create_app(pipeline_factory=None, settings: Settings | None = None, ingest_f
     async def lifespan(app: FastAPI):
         app.state.pipeline = None
         app.state.chat = None
+        ensure_kb_layout(settings)
         app.state.db = db = open_database(settings)  # 目录不可写 / 文件损坏时抛 DatabaseError（中文说明），服务不启动
+        app.state.kb_store = kb_store = KBStore(db)
         app.state.chat_store = ChatStore(db)
         app.state.question_store = QuestionStore(db)
         app.state.report_store = ReportStore(db)
+        registry = KBRegistry(
+            settings,
+            db,
+            kb_store,
+            pipeline_factory=custom_pipeline_factory,
+            chat_factory=custom_chat_factory,
+            count_fn=lambda s: collection_count(s),
+        )
+        app.state.registry = registry
         try:
-            count = collection_count(settings)
-            if settings.data_dir.is_dir():
-                for leftover in settings.data_dir.glob(".upload-*.tmp"):  # 上次上传中途崩溃留下的临时文件
-                    leftover.unlink(missing_ok=True)
-            if not count:
-                logger.warning("%s；服务仍会启动，/search 与 /ask 返回 503", INDEX_MISSING_MESSAGE)
-            else:
-                start = time.perf_counter()
-                app.state.pipeline = pipeline_factory(settings)
-                app.state.model_load_seconds = time.perf_counter() - start  # 体检报告里的“模型加载耗时”
-                logger.info("流水线就绪：%d 个片段，启动加载用时 %.1fs", count, app.state.model_load_seconds)
-                app.state.chat = _make_chat_service(chat_factory, app.state.pipeline, settings, db)
-                if app.state.chat is None:
-                    logger.warning("大模型未配置，对话 Agent 未启用（/chat 返回 503）")
+            registry.warm_existing()
+            app.state.pipeline = registry.get_cached_pipeline(DEFAULT_KB_ID)
+            default_kb = kb_store.get(DEFAULT_KB_ID)
+            if default_kb is not None and app.state.pipeline is not None:
+                app.state.chat = registry.get_chat(default_kb)
+            app.state.model_load_seconds = registry.model_load_seconds
             yield
-            store = getattr(getattr(app.state.pipeline, "retriever", None), "store", None)
-            if store is not None:
-                try:
-                    store.close()  # 释放本地向量库的目录锁
-                except Exception:
-                    logger.exception("关闭向量库失败")
         finally:
-            try:
-                if app.state.chat is not None:
-                    app.state.chat.close()  # 先关 checkpointer 的独立连接，再关主连接
-            except Exception:
-                logger.exception("关闭对话服务失败")
+            registry.close()
             db.close()
 
     app = FastAPI(title="RAG 服务", version="0.1.0", lifespan=lifespan)
@@ -328,12 +352,14 @@ def create_app(pipeline_factory=None, settings: Settings | None = None, ingest_f
     app.state.pipeline = None
     app.state.chat = None
     app.state.db = None
+    app.state.kb_store = None
+    app.state.registry = None
     app.state.chat_store = None
     app.state.question_store = None
     app.state.report_store = None
     app.state.jobs = jobs
     app.state.diagnose_jobs = diagnose_jobs
-    app.state.chat_requests = RequestCounter()  # /chat 与 /chat/stream 的累计请求数，体检用它判断运行期间有没有对话在抢资源
+    app.state.chat_requests = RequestCounter()
     app.state.model_load_seconds = 0.0
 
     def _reject_oversized_upload(request: Request):
@@ -410,17 +436,218 @@ def create_app(pipeline_factory=None, settings: Settings | None = None, ingest_f
             allow_credentials=False,  # 密钥走请求头，不依赖 cookie
         )
 
+    def _resolve_kb(request: Request, kb_id: str | None) -> KnowledgeBase:
+        try:
+            return request.app.state.kb_store.resolve(kb_id)
+        except KBNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except KBValidationError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    def _require_kb_not_rebuilding(kb: KnowledgeBase) -> None:
+        if kb.status == "rebuilding":
+            raise HTTPException(status_code=409, detail=f"知识库「{kb.name}」（{kb.id}）正在重建索引，请稍后再试")
+
+    def _kb_pipeline(request: Request, kb: KnowledgeBase, *, allow_empty: bool = False) -> RAGPipeline:
+        _require_kb_not_rebuilding(kb)
+        registry: KBRegistry = request.app.state.registry
+        try:
+            pipeline = registry.get_pipeline(kb, allow_empty=allow_empty)
+        except Exception as exc:
+            logger.exception("加载知识库 %s 流水线失败", kb.id)
+            raise HTTPException(status_code=503, detail=f"知识库「{kb.name}」加载失败：{exc}") from exc
+        if pipeline is None:
+            raise HTTPException(status_code=503, detail=INGEST_UNAVAILABLE_MESSAGE if allow_empty else INDEX_MISSING_MESSAGE)
+        return pipeline
+
+    def _kb_info(request: Request, kb: KnowledgeBase) -> KnowledgeBaseInfo:
+        registry: KBRegistry = request.app.state.registry
+        return KnowledgeBaseInfo(
+            id=kb.id,
+            name=kb.name,
+            description=kb.description,
+            collection=kb.collection,
+            chunk_size=kb.chunk_size,
+            chunk_overlap=kb.chunk_overlap,
+            min_score=kb.min_score,
+            context_min_score=kb.context_min_score,
+            status=kb.status,
+            last_error=kb.last_error,
+            chunk_count=registry.chunk_count(kb),
+            created_at=kb.created_at,
+            updated_at=kb.updated_at,
+        )
+
+    # ------------------------------------------------------------------ 知识库管理
+
+    @app.get("/knowledge-bases", response_model=KnowledgeBaseListResponse, responses=error_models)
+    def list_knowledge_bases(request: Request):
+        """列出全部知识库及其状态、片段数与切片参数。"""
+        kbs = request.app.state.kb_store.list()
+        return KnowledgeBaseListResponse(items=[_kb_info(request, kb) for kb in kbs])
+
+    @app.post("/knowledge-bases", status_code=201, response_model=KnowledgeBaseInfo, responses=error_models)
+    def create_knowledge_base(body: KnowledgeBaseCreate, request: Request):
+        """新建一个独立知识库并创建其数据目录。"""
+        try:
+            kb = request.app.state.kb_store.create(
+                name=body.name,
+                kb_id=body.id,
+                description=body.description,
+                chunk_size=body.chunk_size,
+                chunk_overlap=body.chunk_overlap,
+                min_score=body.min_score,
+                context_min_score=body.context_min_score,
+            )
+        except KBValidationError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except KBConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        kb_cfg = request.app.state.registry.settings_for(kb)
+        kb_cfg.data_dir.mkdir(parents=True, exist_ok=True)
+        return _kb_info(request, kb)
+
+    @app.get("/knowledge-bases/{kb_id}", response_model=KnowledgeBaseInfo, responses=error_models)
+    def get_knowledge_base(kb_id: str, request: Request):
+        kb = _resolve_kb(request, kb_id)
+        return _kb_info(request, kb)
+
+    @app.patch("/knowledge-bases/{kb_id}", response_model=KnowledgeBaseUpdateResponse, responses=error_models)
+    def update_knowledge_base(kb_id: str, body: KnowledgeBaseUpdate, request: Request):
+        """修改知识库名称、描述、切片参数或阈值覆盖；改切片参数返回 rebuild_required=true，不自动重建。"""
+        fields_set = body.model_fields_set
+        try:
+            kb, rebuild_required = request.app.state.kb_store.update(
+                kb_id,
+                name=body.name if "name" in fields_set else None,
+                description=body.description if "description" in fields_set else None,
+                chunk_size=body.chunk_size if "chunk_size" in fields_set else None,
+                chunk_overlap=body.chunk_overlap if "chunk_overlap" in fields_set else None,
+                min_score=body.min_score if "min_score" in fields_set else None,
+                context_min_score=body.context_min_score if "context_min_score" in fields_set else None,
+                clear_min_score=("min_score" in fields_set and body.min_score is None),
+                clear_context_min_score=("context_min_score" in fields_set and body.context_min_score is None),
+            )
+        except KBNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except KBValidationError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except KBConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        request.app.state.registry.invalidate_chat(kb.id)
+        info = _kb_info(request, kb)
+        return KnowledgeBaseUpdateResponse(**info.model_dump(), rebuild_required=rebuild_required)
+
+    @app.delete("/knowledge-bases/{kb_id}", response_model=KnowledgeBaseDeleteResponse, responses=error_models)
+    def delete_knowledge_base(
+        kb_id: str,
+        request: Request,
+        confirm: str = Query(..., description="二次确认：必须与该知识库名称一致"),
+    ):
+        """删除知识库及其所有文档、索引、会话、题集与体检报告（不能删除最后一个知识库）。"""
+        kb = _resolve_kb(request, kb_id)
+        if confirm != kb.name:
+            raise HTTPException(status_code=400, detail=f"确认名称不匹配：请传入 confirm={kb.name}")
+        try:
+            request.app.state.registry.delete_kb(kb)
+        except JobRunningError as exc:
+            raise HTTPException(status_code=409, detail=f"{exc}，请稍后再删除") from exc
+        except KBConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return KnowledgeBaseDeleteResponse(id=kb.id, deleted=True)
+
+    @app.post("/knowledge-bases/{kb_id}/chunk-preview", response_model=ChunkPreviewResponse, responses=error_models)
+    def chunk_preview(kb_id: str, body: ChunkPreviewRequest, request: Request):
+        """只读切片预览：对库内单个文档按指定参数执行解析、清洗、切分，不向量化、不写索引、不加载模型。"""
+        kb = _resolve_kb(request, kb_id)
+        if body.chunk_overlap >= body.chunk_size:
+            raise HTTPException(status_code=400, detail="chunk_overlap 必须小于 chunk_size")
+        kb_cfg = request.app.state.registry.settings_for(kb)
+        try:
+            result = preview_chunks(
+                kb_cfg.data_dir,
+                document=body.document,
+                chunk_size=body.chunk_size,
+                chunk_overlap=body.chunk_overlap,
+                sample_limit=body.sample_limit,
+            )
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return ChunkPreviewResponse(**result)
+
+    @app.post("/knowledge-bases/{kb_id}/rebuild", status_code=202, response_model=JobResponse, responses=error_models)
+    def rebuild_knowledge_base(kb_id: str, request: Request):
+        """清空并按当前库级切片参数全量重建该知识库索引（重建期间该库返回 409，其他库不受影响）。"""
+        kb = _resolve_kb(request, kb_id)
+        _require_kb_not_rebuilding(kb)
+        registry: KBRegistry = request.app.state.registry
+        kb_cfg = registry.settings_for(kb)
+        kb_cfg.data_dir.mkdir(parents=True, exist_ok=True)
+        pipeline = _kb_pipeline(request, kb, allow_empty=True)
+        kb_store: KBStore = request.app.state.kb_store
+
+        def run(job):
+            handler = progress_handler(job)
+            kb_store.set_status(kb.id, "rebuilding", None)
+            try:
+                store = pipeline.retriever.store
+                recorder = IndexRecorder(kb_cfg, store)
+                result = rebuild_index(
+                    kb_cfg.data_dir,
+                    store,
+                    recorder.wrap(pipeline.embeddings.embed_documents),
+                    kb_cfg.meta_file,
+                    index_info_path=kb_cfg.index_info_path,
+                    lock=pipeline.lock,
+                    progress=handler,
+                    before_write=recorder.begin,
+                    chunk_size=kb.chunk_size,
+                    chunk_overlap=kb.chunk_overlap,
+                )
+                job.update(current_file="重建 BM25 索引")
+                pipeline.retriever.refresh()
+                if result.failed_files:
+                    details = "; ".join(f"{name}: {reason}" for name, reason in result.failed_files.items())
+                    raise RuntimeError(f"{len(result.failed_files)} 个文件重建失败：{details}")
+            except Exception as exc:
+                kb_store.set_status(kb.id, "error", str(exc) or type(exc).__name__)
+                raise
+            else:
+                kb_store.set_status(kb.id, "ready", None)
+                registry.invalidate_chat(kb.id)
+
+        try:
+            job = jobs.start(run, kb_id=kb.id, busy=registry.busy_lock(kb.id), kind="rebuild")
+        except JobRunningError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return JobResponse(**job.to_dict())
+
     @app.get("/health", response_model=HealthResponse | LivenessResponse)
-    def health(request: Request):
+    def health(request: Request, kb: str | None = Query(None, description="可选，知识库 ID")):
         """服务状态：索引 / 模型都就绪才是 ok；索引缺失时服务仍可启动，这里报告 not_ready。
         启用鉴权后，没有有效密钥只返回 {status, auth_required}（存活探针用），有效密钥才返回完整内容。"""
-        pipeline = request.app.state.pipeline
+        registry: KBRegistry = request.app.state.registry
+        kb_store: KBStore = request.app.state.kb_store
+        target_kb = kb_store.get(kb) if kb else (kb_store.get(DEFAULT_KB_ID) or (kb_store.list()[0] if kb_store.list() else None))
+        if kb and target_kb is None:
+            raise HTTPException(status_code=404, detail=f"知识库不存在：{kb}")
+        pipeline = registry.get_cached_pipeline(target_kb.id) if target_kb is not None else None
+        if target_kb is not None and pipeline is None and target_kb.status == "ready":
+            try:
+                pipeline = registry.get_pipeline(target_kb, allow_empty=False)
+            except Exception:
+                pipeline = None
         if not request.state.authenticated:
             return LivenessResponse(status="ok" if pipeline is not None else "not_ready", auth_required=True)
-        count = collection_count(settings)
+        count = registry.chunk_count(target_kb) if target_kb is not None else None
         retriever = pipeline.retriever if pipeline is not None else None
+        chat_ready = False
+        if target_kb is not None and pipeline is not None and target_kb.status == "ready":
+            chat_ready = registry.get_chat(target_kb) is not None
         return HealthResponse(
-            status="ok" if pipeline is not None and count else "not_ready",
+            status="ok" if pipeline is not None and count and target_kb is not None and target_kb.status == "ready" else "not_ready",
             chunk_count=count,
             bm25_ready=pipeline is not None and _bm25_ready(pipeline),
             bm25_built_at=_iso(getattr(retriever, "bm25_built_at", None)),
@@ -437,9 +664,11 @@ def create_app(pipeline_factory=None, settings: Settings | None = None, ingest_f
             ),
             vector_store=settings.vector_store,
             llm_protocol=settings.llm_protocol,
-            llm_model=settings.llm_model,  # 模型名不是密钥
-            agent_ready=request.app.state.chat is not None,
+            llm_model=settings.llm_model,
+            agent_ready=chat_ready,
             auth_required=api_key is not None,
+            kb_id=target_kb.id if target_kb is not None else None,
+            models_loaded=registry.models_loaded,
         )
 
     @app.post(
@@ -448,19 +677,21 @@ def create_app(pipeline_factory=None, settings: Settings | None = None, ingest_f
         response_model_exclude_unset=True,  # 未请求 candidates 时整个字段不出现
         responses=error_models,
     )
-    def search(body: SearchRequest, request: Request):
+    def search(body: SearchRequest, request: Request, kb: str | None = Query(None, description="可选，知识库 ID")):
         """召回 + 精排，不调用大模型。"""
-        pipeline = _get_pipeline(request)
-        _check_mode(pipeline, body.mode, settings)
+        target_kb = _resolve_kb(request, kb)
+        kb_cfg = request.app.state.registry.settings_for(target_kb)
+        pipeline = _kb_pipeline(request, target_kb)
+        _check_mode(pipeline, body.mode, kb_cfg)
         sources = _check_sources(pipeline, body.sources)
-        min_score = settings.min_score if body.min_score is None else body.min_score
+        min_score = kb_cfg.min_score if body.min_score is None else body.min_score
         start = time.perf_counter()
         reranked, candidates = retrieve_and_rerank(
-            pipeline, body.query, body.top_k or settings.rerank_k, body.mode, sources
+            pipeline, body.query, body.top_k or kb_cfg.rerank_k, body.mode, sources
         )
         refused = should_refuse(reranked, min_score)
         top_score = reranked[0].metadata["rerank_score"] if reranked else None
-        request.state.log_extra = f" refused={refused} top_score={_score_text(top_score)}" + _sources_log(sources)
+        request.state.log_extra = f" kb={target_kb.id} refused={refused} top_score={_score_text(top_score)}" + _sources_log(sources)
         extra = {}
         if body.include_candidates:
             extra["candidates"] = [to_chunk(rank, doc) for rank, doc in enumerate(candidates, 1)]
@@ -473,33 +704,35 @@ def create_app(pipeline_factory=None, settings: Settings | None = None, ingest_f
         )
 
     @app.post("/ask", response_model=AskResponse, responses=error_models)
-    def ask_question(body: AskRequest, request: Request):
+    def ask_question(body: AskRequest, request: Request, kb: str | None = Query(None, description="可选，知识库 ID")):
         """召回 + 精排 + 大模型生成；得分过低时拒答且不调用大模型。"""
-        pipeline = _get_pipeline(request)
+        target_kb = _resolve_kb(request, kb)
+        kb_cfg = request.app.state.registry.settings_for(target_kb)
+        pipeline = _kb_pipeline(request, target_kb)
         if pipeline.answer_chain is None:
             raise HTTPException(status_code=503, detail=LLM_MISSING_MESSAGE)
-        _check_mode(pipeline, body.mode, settings)
+        _check_mode(pipeline, body.mode, kb_cfg)
         sources = _check_sources(pipeline, body.sources)
         start = time.perf_counter()
         try:
             result = ask(
                 pipeline,
                 body.query,
-                rerank_k=settings.rerank_k,
-                min_score=settings.min_score if body.min_score is None else body.min_score,
+                rerank_k=kb_cfg.rerank_k,
+                min_score=kb_cfg.min_score if body.min_score is None else body.min_score,
                 context_min_score=(
-                    settings.context_min_score if body.context_min_score is None else body.context_min_score
+                    kb_cfg.context_min_score if body.context_min_score is None else body.context_min_score
                 ),
                 mode=body.mode,
                 sources=sources,
             )
         except GenerationError as exc:
-            logger.exception("大模型调用失败")  # 完整异常只进日志，响应里只给固定提示
-            if exc.timeout:  # 超时（已按 RAG_LLM_MAX_RETRIES 重试过）单独用 504，便于客户端区分
+            logger.exception("大模型调用失败")
+            if exc.timeout:
                 raise HTTPException(status_code=504, detail=LLM_TIMEOUT_MESSAGE) from exc
             raise HTTPException(status_code=502, detail=LLM_FAILED_MESSAGE) from exc
         request.state.log_extra = (
-            f" refused={result.refused} top_score={_score_text(result.top_score)}" + _sources_log(sources)
+            f" kb={target_kb.id} refused={result.refused} top_score={_score_text(result.top_score)}" + _sources_log(sources)
         )
         return AskResponse(
             answer=result.answer,
@@ -510,19 +743,24 @@ def create_app(pipeline_factory=None, settings: Settings | None = None, ingest_f
             took_ms=round((time.perf_counter() - start) * 1000, 1),
         )
 
-    def _get_chat(request: Request) -> ChatService:
-        _get_pipeline(request)  # 索引缺失 -> 503
-        service = request.app.state.chat
+    def _get_chat_for_request(request: Request, kb_id: str | None, session_id: str | None = None) -> tuple[KnowledgeBase, RAGPipeline, ChatService]:
+        # 已有会话优先从会话行推断所属库，避免多轮追问跨库漂移
+        inferred_kb = kb_id
+        if session_id and not inferred_kb:
+            inferred_kb = request.app.state.chat_store.get_kb_id(session_id)
+        target_kb = _resolve_kb(request, inferred_kb)
+        pipeline = _kb_pipeline(request, target_kb)
+        service = request.app.state.registry.get_chat(target_kb)
         if service is None:
             raise HTTPException(status_code=503, detail=LLM_MISSING_MESSAGE)
-        return service
+        return target_kb, pipeline, service
 
     @app.post("/chat", response_model=ChatResponse, responses=error_models)
-    def chat(body: ChatRequest, request: Request):
+    def chat(body: ChatRequest, request: Request, kb: str | None = Query(None, description="可选，知识库 ID")):
         """多轮对话：Agent 按需调用知识库工具（检索 / 列书目）后回答；session_id 相同的请求共享历史，同会话的请求串行处理。"""
         request.app.state.chat_requests.increment()
-        service = _get_chat(request)
-        sources = _check_sources(request.app.state.pipeline, body.sources)
+        target_kb, pipeline, service = _get_chat_for_request(request, kb, body.session_id)
+        sources = _check_sources(pipeline, body.sources)
         session_id = body.session_id or uuid.uuid4().hex
         start = time.perf_counter()
         try:
@@ -530,7 +768,7 @@ def create_app(pipeline_factory=None, settings: Settings | None = None, ingest_f
         except GenerationError as exc:
             logger.exception("对话模型调用失败")
             raise _generation_http_error(exc) from exc
-        request.state.log_extra = f" session={session_id} tools={len(result.tool_calls)}" + _sources_log(sources)
+        request.state.log_extra = f" kb={target_kb.id} session={session_id} tools={len(result.tool_calls)}" + _sources_log(sources)
         return ChatResponse(
             session_id=session_id,
             answer=result.answer,
@@ -540,18 +778,15 @@ def create_app(pipeline_factory=None, settings: Settings | None = None, ingest_f
         )
 
     @app.post("/chat/stream", responses={**error_models, 200: {"content": {"text/event-stream": {}}}})
-    def chat_stream(body: ChatRequest, request: Request):
-        """同 /chat，但以 Server-Sent Events 流式返回。事件：session、tool_call、token、citations、done、error。
-
-        校验类错误（400 / 422 / 503）在开始流式之前以普通 JSON 返回；流式过程中的错误以 error 事件发出（data 同统一错误 JSON）。
-        """
+    def chat_stream(body: ChatRequest, request: Request, kb: str | None = Query(None, description="可选，知识库 ID")):
+        """同 /chat，但以 Server-Sent Events 流式返回。事件：session、tool_call、token、citations、done、error。"""
         request.app.state.chat_requests.increment()
-        service = _get_chat(request)
-        sources = _check_sources(request.app.state.pipeline, body.sources)
+        target_kb, pipeline, service = _get_chat_for_request(request, kb, body.session_id)
+        sources = _check_sources(pipeline, body.sources)
         session_id = body.session_id or uuid.uuid4().hex
-        request.state.log_extra = f" session={session_id}" + _sources_log(sources)
+        request.state.log_extra = f" kb={target_kb.id} session={session_id}" + _sources_log(sources)
 
-        def events():  # 同步生成器：Starlette 在线程池里迭代它，所以阻塞的 agent 流不会卡住事件循环
+        def events():
             start = time.perf_counter()
             try:
                 for event, data in service.stream(session_id, body.message, sources):
@@ -575,16 +810,25 @@ def create_app(pipeline_factory=None, settings: Settings | None = None, ingest_f
         )
 
     @app.get("/chat/sessions", response_model=SessionListResponse, responses=error_models)
-    def list_chat_sessions(request: Request):
-        """会话列表（按最近使用倒序，供前端侧边栏）。直接读库，对话 Agent 未就绪（大模型未配置 / 索引缺失）时同样可用。"""
-        service = request.app.state.chat
-        sessions = service.list_sessions() if service is not None else request.app.state.chat_store.list_sessions()
+    def list_chat_sessions(request: Request, kb: str | None = Query(None, description="可选，知识库 ID")):
+        """会话列表（按最近使用倒序，按知识库过滤）。直接读库，对话 Agent 未就绪时同样可用。"""
+        target_kb = _resolve_kb(request, kb)
+        sessions = request.app.state.chat_store.list_sessions(kb_id=target_kb.id)
         return SessionListResponse(sessions=[{**item, "updated_at": _iso(item["updated_at"])} for item in sessions])
 
     @app.get("/chat/sessions/{session_id}", response_model=SessionResponse, responses=error_models)
     def get_chat_session(request: Request, session_id: str = PathParam(pattern=SESSION_ID_PATTERN)):
-        """会话的全部消息历史（用户 / 助手 / 工具；工具消息只给摘要）。会话不存在或已删除返回 404。对话 Agent 未就绪时直接读库。"""
-        service = request.app.state.chat
+        """会话的全部消息历史。会话不存在或已删除返回 404。对话 Agent 未就绪时直接读库。"""
+        kb_id = request.app.state.chat_store.get_kb_id(session_id)
+        service = None
+        if kb_id is not None:
+            kb_obj = request.app.state.kb_store.get(kb_id)
+            if kb_obj is not None and request.app.state.registry.get_cached_pipeline(kb_obj.id) is not None:
+                service = request.app.state.registry.get_chat(kb_obj)
+        elif request.app.state.chat is not None:
+            service = request.app.state.chat
+        else:
+            raise HTTPException(status_code=404, detail=f"没有这个会话：{session_id}")
         if service is not None:
             messages = service.history(session_id)
         else:
@@ -599,8 +843,17 @@ def create_app(pipeline_factory=None, settings: Settings | None = None, ingest_f
 
     @app.delete("/chat/sessions/{session_id}", response_model=SessionDeleteResponse, responses=error_models)
     def delete_chat_session(request: Request, session_id: str = PathParam(pattern=SESSION_ID_PATTERN)):
-        """删除会话（消息历史、引用、会话记录一并删除；等该会话正在处理的请求结束后执行）。对话 Agent 未就绪时同样可用。"""
-        service = request.app.state.chat
+        """删除会话（消息历史、引用、会话记录一并删除）。对话 Agent 未就绪时同样可用。"""
+        kb_id = request.app.state.chat_store.get_kb_id(session_id)
+        service = None
+        if kb_id is not None:
+            kb_obj = request.app.state.kb_store.get(kb_id)
+            if kb_obj is not None and request.app.state.registry.get_cached_pipeline(kb_obj.id) is not None:
+                service = request.app.state.registry.get_chat(kb_obj)
+        elif request.app.state.chat is not None:
+            service = request.app.state.chat
+        else:
+            raise HTTPException(status_code=404, detail=f"没有这个会话：{session_id}")
         if service is not None:
             deleted = service.delete(session_id)
         else:
@@ -609,8 +862,9 @@ def create_app(pipeline_factory=None, settings: Settings | None = None, ingest_f
             raise HTTPException(status_code=404, detail=f"没有这个会话：{session_id}")
         return SessionDeleteResponse(session_id=session_id, deleted=True)
 
-    def _ingest_runner(pipeline: RAGPipeline):
+    def _ingest_runner(pipeline: RAGPipeline, kb: KnowledgeBase, kb_cfg: Settings):
         """后台任务体：入库 -> 有变化则重建 BM25 快照（原子替换）-> 有文件失败则整体标记 failed。"""
+        accepts_chunk_params = "chunk_size" in inspect.signature(ingest_fn).parameters
 
         def run(job):
             handler = progress_handler(job)
@@ -622,16 +876,25 @@ def create_app(pipeline_factory=None, settings: Settings | None = None, ingest_f
 
             result, failure = None, None
             try:
-                result = ingest_fn(pipeline, settings, on_progress)
+                if accepts_chunk_params:
+                    result = ingest_fn(
+                        pipeline,
+                        kb_cfg,
+                        on_progress,
+                        chunk_size=kb.chunk_size,
+                        chunk_overlap=kb.chunk_overlap,
+                    )
+                else:
+                    result = ingest_fn(pipeline, kb_cfg, on_progress)
             except Exception as exc:
-                logger.exception("入库中断")
+                logger.exception("入库中断（kb=%s）", kb.id)
                 failure = exc
-            if result is None or result.changed:  # 异常中断时索引也可能已部分改动，同样刷新
+            if result is None or result.changed:
                 job.update(current_file="重建 BM25 索引")
                 try:
                     pipeline.retriever.refresh()
                 except Exception as exc:
-                    logger.exception("BM25 索引刷新失败")
+                    logger.exception("BM25 索引刷新失败（kb=%s）", kb.id)
                     failure = failure or RuntimeError(f"入库已完成，但 BM25 索引刷新失败：{exc}")
             if failure is not None:
                 raise failure
@@ -641,23 +904,29 @@ def create_app(pipeline_factory=None, settings: Settings | None = None, ingest_f
 
         return run
 
-    def _start_job(pipeline: RAGPipeline, conflict_detail=None):
-        """conflict_detail(exc) -> 409 的说明；缺省用 JobRunningError 自带的（区分“入库任务”和“体检”）。"""
+    def _start_job(request: Request, kb: KnowledgeBase, pipeline: RAGPipeline, kb_cfg: Settings, conflict_detail=None):
         try:
-            return jobs.start(_ingest_runner(pipeline))
+            return jobs.start(
+                _ingest_runner(pipeline, kb, kb_cfg),
+                kb_id=kb.id,
+                busy=request.app.state.registry.busy_lock(kb.id),
+            )
         except JobRunningError as exc:
             raise HTTPException(status_code=409, detail=conflict_detail(exc) if conflict_detail else str(exc)) from exc
 
-    def _get_ingest_pipeline(request: Request) -> RAGPipeline:
-        if request.app.state.pipeline is None:
-            raise HTTPException(status_code=503, detail=INGEST_UNAVAILABLE_MESSAGE)
-        return request.app.state.pipeline
+    def _get_ingest_pipeline(request: Request, kb: KnowledgeBase) -> tuple[RAGPipeline, Settings]:
+        kb_cfg = request.app.state.registry.settings_for(kb)
+        # 非默认新建库允许在空库时懒加载流水线并上传首份文档；默认库在无索引且使用自定义工厂时保持 503 语义
+        allow_empty = (kb.id != DEFAULT_KB_ID) or (custom_pipeline_factory is None)
+        pipeline = _kb_pipeline(request, kb, allow_empty=allow_empty)
+        return pipeline, kb_cfg
 
     @app.post("/ingest", status_code=202, response_model=JobResponse, responses=error_models)
-    def start_ingest(request: Request):
-        """对数据目录做一次增量入库（新增 / 修改 / 删除的文件）；后台运行，用 GET /ingest/jobs/{job_id} 查进度。"""
-        pipeline = _get_ingest_pipeline(request)
-        return JobResponse(**_start_job(pipeline).to_dict())
+    def start_ingest(request: Request, kb: str | None = Query(None, description="可选，知识库 ID")):
+        """对指定知识库的数据目录做一次增量入库；后台运行，用 GET /ingest/jobs/{job_id} 查进度。"""
+        target_kb = _resolve_kb(request, kb)
+        pipeline, kb_cfg = _get_ingest_pipeline(request, target_kb)
+        return JobResponse(**_start_job(request, target_kb, pipeline, kb_cfg).to_dict())
 
     @app.get("/ingest/jobs/{job_id}", response_model=JobResponse, responses=error_models)
     def get_ingest_job(job_id: str):
@@ -667,15 +936,23 @@ def create_app(pipeline_factory=None, settings: Settings | None = None, ingest_f
         return JobResponse(**job.to_dict())
 
     @app.get("/documents", response_model=DocumentsResponse, responses=error_models)
-    def list_indexed_documents(request: Request):
-        """已入库的文档（按文件名汇总）。数据来自检索器内存中的语料，旧版索引（无 fid / 章节）同样可用。"""
-        pipeline = _get_pipeline(request)
+    def list_indexed_documents(request: Request, kb: str | None = Query(None, description="可选，知识库 ID")):
+        """已入库的文档（按文件名汇总）。"""
+        target_kb = _resolve_kb(request, kb)
+        if target_kb.id != DEFAULT_KB_ID and request.app.state.registry.chunk_count(target_kb) == 0:
+            return DocumentsResponse(documents=[])
+        pipeline = _kb_pipeline(request, target_kb)
         return DocumentsResponse(documents=[DocumentInfo(**entry) for entry in pipeline.retriever.catalog()])
 
     @app.post("/documents", status_code=202, response_model=UploadResponse, responses=error_models)
-    def upload_document(request: Request, file: UploadFile = File(...)):
-        """上传一个文档到数据目录并立即开始增量入库（同名文件覆盖）。已有任务在运行时文件仍会保存，返回 409。"""
-        pipeline = _get_ingest_pipeline(request)
+    def upload_document(
+        request: Request,
+        file: UploadFile = File(...),
+        kb: str | None = Query(None, description="可选，知识库 ID"),
+    ):
+        """上传一个文档到指定知识库的数据目录并立即开始增量入库（同名文件覆盖）。"""
+        target_kb = _resolve_kb(request, kb)
+        pipeline, kb_cfg = _get_ingest_pipeline(request, target_kb)
         name = sanitize_filename(file.filename)
         if name is None:
             raise HTTPException(status_code=400, detail="文件名无效：不能为空，不能以 . 或 ~$ 开头，不能是 README")
@@ -687,40 +964,44 @@ def create_app(pipeline_factory=None, settings: Settings | None = None, ingest_f
                 status_code=400,
                 detail=f"不支持的格式 {extension or '（无扩展名）'}；支持：{'、'.join(sorted(SUPPORTED_EXTS))}",
             )
-        settings.data_dir.mkdir(parents=True, exist_ok=True)
-        temporary = _save_upload(file, settings.data_dir, max_upload_bytes, settings.max_upload_mb)
+        kb_cfg.data_dir.mkdir(parents=True, exist_ok=True)
+        temporary = _save_upload(file, kb_cfg.data_dir, max_upload_bytes, kb_cfg.max_upload_mb)
         try:
-            os.replace(temporary, settings.data_dir / name)  # 原子落盘；同名覆盖
+            os.replace(temporary, kb_cfg.data_dir / name)
         except BaseException:
             temporary.unlink(missing_ok=True)
             raise
         job = _start_job(
+            request,
+            target_kb,
             pipeline,
+            kb_cfg,
             conflict_detail=lambda exc: f"文件 {name} 已保存，但当前有{exc.label}在运行：请等它结束后调用 POST /ingest",
         )
         return UploadResponse(filename=name, **job.to_dict())
 
     @app.delete("/documents/{name}", response_model=DeleteResponse, responses=error_models)
-    def delete_indexed_document(name: str, request: Request):
-        """删除文档：源文件、索引中的片段（有 fid 按 fid，旧版片段按 source 文件名）和元数据，并刷新 BM25。"""
-        pipeline = _get_ingest_pipeline(request)
+    def delete_indexed_document(name: str, request: Request, kb: str | None = Query(None, description="可选，知识库 ID")):
+        """删除文档：源文件、索引中的片段和元数据，并刷新 BM25。"""
+        target_kb = _resolve_kb(request, kb)
+        pipeline, kb_cfg = _get_ingest_pipeline(request, target_kb)
         if sanitize_filename(name) != name:
             raise HTTPException(status_code=404, detail=f"没有这个文档：{name}")
         retriever = pipeline.retriever
         indexed = any(entry["name"] == name for entry in retriever.catalog())
-        if not indexed and not (settings.data_dir / name).is_file():
+        if not indexed and not (kb_cfg.data_dir / name).is_file():
             raise HTTPException(status_code=404, detail=f"没有这个文档：{name}")
         try:
-            with jobs.exclusive():
+            with jobs.exclusive(busy=request.app.state.registry.busy_lock(target_kb.id)):
                 count = delete_document(
                     name,
-                    settings.data_dir,
+                    kb_cfg.data_dir,
                     retriever.store,
-                    settings.meta_file,
+                    kb_cfg.meta_file,
                     lock=pipeline.lock,
                     sources=retriever.resolve_sources([name]) if indexed else None,
                 )
-                retriever.refresh()  # 同步重建（分词缓存未命中时可能要几十秒）
+                retriever.refresh()
         except JobRunningError as exc:
             raise HTTPException(status_code=409, detail=f"{exc}，请稍后再删除") from exc
         return DeleteResponse(name=name, chunks_deleted=count)
@@ -731,83 +1012,98 @@ def create_app(pipeline_factory=None, settings: Settings | None = None, ingest_f
         return request.app.state.question_store
 
     @app.get("/eval-questions", response_model=QuestionListResponse, responses=error_models)
-    def list_eval_questions(request: Request):
-        """评测题集（按 id 升序）。"""
-        return QuestionListResponse(items=_question_store(request).list())
+    def list_eval_questions(request: Request, kb: str | None = Query(None, description="可选，知识库 ID")):
+        """评测题集（按 id 升序，按知识库过滤）。"""
+        target_kb = _resolve_kb(request, kb)
+        return QuestionListResponse(items=_question_store(request).list(kb_id=target_kb.id))
 
     @app.post("/eval-questions", status_code=201, response_model=QuestionResponse, responses=question_error_models)
-    def create_eval_question(body: QuestionCreate, request: Request):
+    def create_eval_question(body: QuestionCreate, request: Request, kb: str | None = Query(None, description="可选，知识库 ID")):
         """新增一道题，id 自动分配；字段校验失败 422（带 errors）。"""
-        return _question_store(request).create(body.model_dump(exclude_unset=True))
+        target_kb = _resolve_kb(request, kb)
+        return _question_store(request).create(body.model_dump(exclude_unset=True), kb_id=target_kb.id)
 
-    # 固定路径放在 /eval-questions/{question_id} 之前（两者方法也不同，双重保险）
     @app.post("/eval-questions/import", response_model=QuestionImportResponse, responses=question_error_models)
-    def import_eval_questions(body: QuestionImportRequest, request: Request):
-        """批量导入（JSON 数组，格式同导出文件）。校验与写入在同一事务里：有任何一题不合法就整体不写入，返回 422 与逐题错误。"""
-        return _question_store(request).import_items(body.items, body.mode)
+    def import_eval_questions(body: QuestionImportRequest, request: Request, kb: str | None = Query(None, description="可选，知识库 ID")):
+        """批量导入（按知识库隔离）。"""
+        target_kb = _resolve_kb(request, kb)
+        return _question_store(request).import_items(body.items, body.mode, kb_id=target_kb.id)
 
     @app.get("/eval-questions/export", response_model=list[dict], responses=error_models)
-    def export_eval_questions(request: Request):
-        """导出整个题集：JSON 数组，作为附件下载（eval_questions.json），旧版 ragbase eval 也能读。"""
+    def export_eval_questions(request: Request, kb: str | None = Query(None, description="可选，知识库 ID")):
+        """导出指定知识库的题集。"""
+        target_kb = _resolve_kb(request, kb)
         return JSONResponse(
-            _question_store(request).export(),
+            _question_store(request).export(kb_id=target_kb.id),
             headers={"Content-Disposition": 'attachment; filename="eval_questions.json"'},
         )
 
     @app.put("/eval-questions/{question_id}", response_model=QuestionResponse, responses=question_error_models)
-    def update_eval_question(question_id: int, body: QuestionUpdate, request: Request):
+    def update_eval_question(question_id: int, body: QuestionUpdate, request: Request, kb: str | None = Query(None, description="可选，知识库 ID")):
         """只改请求里出现的字段（传 null 清空可选字段）。"""
-        updated = _question_store(request).update(question_id, body.model_dump(exclude_unset=True))
+        kb_filter = _resolve_kb(request, kb).id if kb is not None else None
+        updated = _question_store(request).update(question_id, body.model_dump(exclude_unset=True), kb_id=kb_filter)
         if updated is None:
             raise HTTPException(status_code=404, detail=f"没有这道题：{question_id}")
         return updated
 
     @app.delete("/eval-questions/{question_id}", response_model=QuestionDeleteResponse, responses=error_models)
-    def delete_eval_question(question_id: int, request: Request):
-        if not _question_store(request).delete(question_id):
+    def delete_eval_question(question_id: int, request: Request, kb: str | None = Query(None, description="可选，知识库 ID")):
+        kb_filter = _resolve_kb(request, kb).id if kb is not None else None
+        if not _question_store(request).delete(question_id, kb_id=kb_filter):
             raise HTTPException(status_code=404, detail=f"没有这道题：{question_id}")
         return QuestionDeleteResponse(deleted=True)
 
     # ------------------------------------------------------------------ 体检
 
-    def _diagnose_runner(pipeline: RAGPipeline, questions: list[dict], duplicates: int, mode: str):
+    def _diagnose_runner(pipeline: RAGPipeline, kb: KnowledgeBase, kb_cfg: Settings, questions: list[dict], duplicates: int, mode: str):
         """后台任务体：用开始时的题目快照跑体检，报告存进数据库，返回报告 id。"""
         db = app.state.db
         chat_requests = app.state.chat_requests
+        load_seconds = app.state.registry.model_load_seconds
 
         def run(job: DiagnoseJob) -> int:
             report = run_diagnosis(
                 pipeline,
-                settings,
+                kb_cfg,
                 questions,
                 mode,
-                app.state.model_load_seconds,
+                load_seconds,
                 duplicates,
                 on_progress=lambda done, total: job.update(done=done, total=total),
                 chat_requests=lambda: chat_requests.value,
             )
-            return ReportStore(db).save(report, "web")
+            report["params"]["kb_id"] = kb.id
+            report["params"]["chunk_size"] = kb.chunk_size
+            report["params"]["chunk_overlap"] = kb.chunk_overlap
+            return ReportStore(db).save(report, "web", kb_id=kb.id)
 
         return run
 
     @app.post("/diagnose", status_code=202, response_model=DiagnoseJobResponse, responses=error_models)
-    def start_diagnose(request: Request, body: DiagnoseRequest | None = None):
-        """开始一次体检（后台运行，不调用大模型）；用 GET /diagnose/jobs/{job_id} 查进度，完成后报告 id 在任务的 report_id 里。
-        题目在这里取快照（先按 limit 截取、再去重），运行中改题集不影响本次体检。与入库 / 删除文档互斥，冲突 409。"""
+    def start_diagnose(request: Request, body: DiagnoseRequest | None = None, kb: str | None = Query(None, description="可选，知识库 ID")):
+        """开始一次体检（后台运行，不调用大模型）；按知识库互斥，冲突 409。"""
         body = body or DiagnoseRequest()
-        pipeline = _get_pipeline(request)  # 流水线未就绪 -> 503
-        if not collection_count(settings):
+        target_kb = _resolve_kb(request, kb)
+        kb_cfg = request.app.state.registry.settings_for(target_kb)
+        pipeline = _kb_pipeline(request, target_kb)
+        if not request.app.state.registry.chunk_count(target_kb):
             raise HTTPException(status_code=503, detail=INDEX_MISSING_MESSAGE)
-        mode = body.mode or settings.mode
-        _check_mode(pipeline, mode, settings)
-        questions = _question_store(request).list()
+        mode = body.mode or kb_cfg.mode
+        _check_mode(pipeline, mode, kb_cfg)
+        questions = _question_store(request).list(kb_id=target_kb.id)
         if body.limit is not None:
             questions = questions[: body.limit]
         questions, duplicates = dedupe_questions(questions)
         if not questions:
             raise HTTPException(status_code=400, detail="评测题集是空的：请先在体检页添加题目，或导入题集")
         try:
-            job = diagnose_jobs.start(_diagnose_runner(pipeline, questions, duplicates, mode), total=len(questions))
+            job = diagnose_jobs.start(
+                _diagnose_runner(pipeline, target_kb, kb_cfg, questions, duplicates, mode),
+                total=len(questions),
+                kb_id=target_kb.id,
+                busy=request.app.state.registry.busy_lock(target_kb.id),
+            )
         except JobRunningError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         return DiagnoseJobResponse(**job.to_dict())
@@ -820,20 +1116,23 @@ def create_app(pipeline_factory=None, settings: Settings | None = None, ingest_f
         return DiagnoseJobResponse(**job.to_dict())
 
     @app.get("/diagnose/reports", response_model=ReportListResponse, responses=error_models)
-    def list_diagnose_reports(request: Request):
-        """体检报告列表（不含逐题记录，新的在前）。"""
-        return ReportListResponse(items=request.app.state.report_store.list())
+    def list_diagnose_reports(request: Request, kb: str | None = Query(None, description="可选，知识库 ID")):
+        """体检报告列表（按知识库过滤，新的在前）。"""
+        target_kb = _resolve_kb(request, kb)
+        return ReportListResponse(items=request.app.state.report_store.list(kb_id=target_kb.id))
 
     @app.get("/diagnose/reports/{report_id}", response_model=ReportResponse, responses=error_models)
-    def get_diagnose_report(report_id: int, request: Request):
-        report = request.app.state.report_store.get(report_id)
+    def get_diagnose_report(report_id: int, request: Request, kb: str | None = Query(None, description="可选，知识库 ID")):
+        kb_filter = _resolve_kb(request, kb).id if kb is not None else None
+        report = request.app.state.report_store.get(report_id, kb_id=kb_filter)
         if report is None:
             raise HTTPException(status_code=404, detail=f"没有这份报告：{report_id}")
         return report
 
     @app.delete("/diagnose/reports/{report_id}", response_model=ReportDeleteResponse, responses=error_models)
-    def delete_diagnose_report(report_id: int, request: Request):
-        if not request.app.state.report_store.delete(report_id):
+    def delete_diagnose_report(report_id: int, request: Request, kb: str | None = Query(None, description="可选，知识库 ID")):
+        kb_filter = _resolve_kb(request, kb).id if kb is not None else None
+        if not request.app.state.report_store.delete(report_id, kb_id=kb_filter):
             raise HTTPException(status_code=404, detail=f"没有这份报告：{report_id}")
         return ReportDeleteResponse(deleted=True)
 
@@ -841,11 +1140,13 @@ def create_app(pipeline_factory=None, settings: Settings | None = None, ingest_f
     def get_chunk_neighbors(
         chunk_id: str,
         request: Request,
+        kb: str | None = Query(None, description="可选，知识库 ID"),
         before: int = Query(1, ge=0, le=5, description="向前读取的相邻片段数（0~5）"),
         after: int = Query(1, ge=0, le=5, description="向后读取的相邻片段数（0~5）"),
     ):
         """按文档顺序返回指定片段及其前后相邻片段（用于展开被切分截断的上下文）。"""
-        pipeline = _get_pipeline(request)
+        target_kb = _resolve_kb(request, kb)
+        pipeline = _kb_pipeline(request, target_kb)
         get_neighbors = getattr(pipeline.retriever, "get_neighbor_chunks", None)
         if get_neighbors is None:
             raise HTTPException(status_code=501, detail="当前检索器不支持读取邻接片段")
@@ -857,7 +1158,12 @@ def create_app(pipeline_factory=None, settings: Settings | None = None, ingest_f
         source = chunks[0].source if chunks else "?"
         return NeighborsResponse(target_chunk_id=chunk_id, source=source, chunks=chunks)
 
-    mcp_server = MCPServer(lambda: app.state.pipeline, settings)
+    mcp_server = MCPServer(
+        lambda: app.state.pipeline,
+        settings,
+        get_registry=lambda: app.state.registry,
+        get_kb_store=lambda: app.state.kb_store,
+    )
 
     @app.post("/mcp", include_in_schema=True)
     async def mcp_endpoint(request: Request):
@@ -896,7 +1202,17 @@ def _mount_web(app: FastAPI, dist: Path) -> None:
             return FileResponse(index, headers={"Cache-Control": "no-cache"})  # 入口页不缓存，哈希资源可长缓存
         return HTMLResponse(f"<!doctype html><meta charset=utf-8><title>RAG 知识库</title><p>{WEB_MISSING_HINT}</p>")
 
-    for route in ("/", "/library", "/diagnose", "/c/{session_id}"):  # GET /diagnose 是页面；同路径的 POST /diagnose 是 API
+    for route in (
+        "/",
+        "/library",
+        "/diagnose",
+        "/c/{session_id}",
+        "/kb/{kb_id}",
+        "/kb/{kb_id}/library",
+        "/kb/{kb_id}/diagnose",
+        "/kb/{kb_id}/settings",
+        "/kb/{kb_id}/c/{session_id}",
+    ):  # GET /diagnose 是页面；同路径的 POST /diagnose 是 API
         app.add_api_route(route, page, methods=["GET"], include_in_schema=False)
 
     def asset(path: str):

@@ -181,6 +181,8 @@ def test_health_ok():
         "llm_protocol": "openai", "llm_model": "test-model",
         "agent_ready": False,  # 测试配置没有 base_url -> 大模型未配齐 -> 对话 Agent 未启用
         "auth_required": False,  # 未设置 RAG_API_KEY
+        "kb_id": "default",
+        "models_loaded": True,
     }, body
 
 
@@ -535,7 +537,7 @@ def _wait_job(client, job_id, timeout=10.0):
 
 
 JOB_KEYS = {
-    "job_id", "status", "files_total", "files_done", "current_file", "chunks_added", "chunks_deleted",
+    "job_id", "kb_id", "status", "files_total", "files_done", "current_file", "chunks_added", "chunks_deleted",
     "skipped_files", "error", "started_at", "finished_at",
 }
 

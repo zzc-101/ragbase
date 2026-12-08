@@ -40,6 +40,7 @@ ragbase 的全部配置集中在 [`src/ragbase/config.py`](../src/ragbase/config
 | `RAG_INDEX_INFO_FILE` | 路径 | （空，即 `.index_info.json`，与 `RAG_META_FILE` 同目录） | 索引的 embedding 签名文件（提供方 / 模型 / 维度）。留空 = 与 `RAG_META_FILE` 同目录的 `.index_info.json`。 |
 | `RAG_CACHE_DIR` | 路径 | `<RAG_HOME>/.bm25_cache` | BM25 分词缓存目录。 |
 | `RAG_DB_PATH` | 路径 | （空，即 `<RAG_HOME>/ragbase.db`） | 内置 SQLite 数据库文件（对话会话、评测题集、体检报告都存在里面；WAL 模式，旁边会出现 `-wal` / `-shm` 文件）。留空 = `<RAG_HOME>/ragbase.db`，父目录不存在时自动创建；目录不可写时 `ragbase doctor` 报 ✗。 |
+| `RAG_KB_ROOT` | 路径 | （空，即 `<RAG_HOME>/kbs`） | 多知识库根目录：每个知识库独立存放于 `<RAG_KB_ROOT>/<kb_id>/`（含各自的 `data/`、向量库目录、入库元数据与 BM25 缓存）。留空 = `<RAG_HOME>/kbs`。 |
 
 ### 检索与拒答
 
