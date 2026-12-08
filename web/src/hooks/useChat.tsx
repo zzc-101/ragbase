@@ -110,13 +110,24 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       const patch = (update: (m: ChatMessage) => ChatMessage) =>
         setMessages((list) => list.map((m) => (m.id === botId ? update(m) : m)))
 
-      // token 先攒在这里，每帧最多刷新一次界面，避免逐 token 重渲染 Markdown
+      // token / thinking 先攒在这里，每帧最多刷新一次界面，避免逐 token 重渲染
       let content = ''
+      let thinking = ''
+      let thinkingStartedAt: number | null = null
+      let thinkingMs: number | undefined
       let frame = 0
       const flush = () => {
         frame = 0
         const text = content
-        patch((m) => ({ ...m, content: text, steps: markDone(m.steps) }))
+        const thought = thinking
+        const thoughtDuration = thinkingMs
+        patch((m) => ({
+          ...m,
+          content: text,
+          thinking: thought || undefined,
+          thinkingMs: thoughtDuration,
+          steps: text ? markDone(m.steps) : m.steps,
+        }))
       }
       const cancelFrame = () => {
         if (frame) cancelAnimationFrame(frame)
@@ -141,9 +152,17 @@ export function ChatProvider({ children }: { children: ReactNode }) {
             patch((m) => ({
               ...m,
               content: '',
+              thinking: thinking || undefined,
               steps: [...markDone(m.steps), { id: uid(), name: event.name, args: event.args, status: 'running' }],
             }))
+          } else if (event.type === 'thinking') {
+            if (thinkingStartedAt === null) thinkingStartedAt = performance.now()
+            thinking += event.text
+            if (!frame) frame = requestAnimationFrame(flush)
           } else if (event.type === 'token') {
+            if (thinkingStartedAt !== null && thinkingMs === undefined) {
+              thinkingMs = Math.max(100, Math.round(performance.now() - thinkingStartedAt))
+            }
             content += event.text
             if (!frame) frame = requestAnimationFrame(flush)
           } else if (event.type === 'citations') {
@@ -151,9 +170,16 @@ export function ChatProvider({ children }: { children: ReactNode }) {
           } else if (event.type === 'done') {
             cancelFrame()
             finished = true
+            if (thinkingStartedAt !== null && thinkingMs === undefined) {
+              thinkingMs = Math.max(100, Math.round(performance.now() - thinkingStartedAt))
+            }
+            const finalThinking = thinking || undefined
+            const finalThinkingMs = thinkingMs
             patch((m) => ({
               ...m,
               content: event.answer || content, // done.answer 才是权威的最终回答
+              thinking: finalThinking,
+              thinkingMs: finalThinkingMs,
               steps: markDone(m.steps),
               status: 'done',
               tookMs: event.took_ms,
@@ -162,7 +188,14 @@ export function ChatProvider({ children }: { children: ReactNode }) {
             cancelFrame()
             finished = true
             const errorText = describeErrorCode(event.error, event.detail)
-            patch((m) => ({ ...m, content, steps: markDone(m.steps), status: 'error', error: errorText }))
+            patch((m) => ({
+              ...m,
+              content,
+              thinking: thinking || undefined,
+              steps: markDone(m.steps),
+              status: 'error',
+              error: errorText,
+            }))
           }
         }
         if (!finished) {
@@ -182,7 +215,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
           controllerRef.current = null
           setStreaming(false)
         }
-        void queryClient.invalidateQueries({ queryKey: queryKeys.sessions(kbId) })
+        void queryClient.invalidateQueries({ queryKey: queryKeys.sessions })
       }
     },
     [navigate, queryClient, setSessionId, kbId, basePath],

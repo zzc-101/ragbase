@@ -11,6 +11,8 @@ export interface ChatMessage {
   id: string
   role: 'user' | 'assistant'
   content: string
+  thinking?: string
+  thinkingMs?: number
   steps: ToolStep[]
   citations: Citation[]
   status: 'streaming' | 'done' | 'error' | 'stopped'
@@ -39,16 +41,29 @@ export function describeStep(step: Pick<ToolStep, 'name' | 'args'>): string {
 export function messagesFromHistory(history: SessionMessage[]): ChatMessage[] {
   const result: ChatMessage[] = []
   let steps: ToolStep[] = []
+  let thinkingParts: string[] = []
   for (const message of history) {
     if (message.role === 'user') {
       steps = []
+      thinkingParts = []
       result.push({ id: uid(), role: 'user', content: message.content, steps: [], citations: [], status: 'done' })
     } else if (message.role === 'assistant') {
+      if (message.thinking?.trim()) thinkingParts.push(message.thinking.trim())
       if (message.tool_calls?.length) {
         steps.push(...message.tool_calls.map((call) => ({ id: uid(), name: call.name, args: call.args, status: 'done' as const })))
       } else {
-        result.push({ id: uid(), role: 'assistant', content: message.content, steps, citations: message.citations ?? [], status: 'done' })
+        const thinking = thinkingParts.length ? thinkingParts.join('\n\n') : undefined
+        result.push({
+          id: uid(),
+          role: 'assistant',
+          content: message.content,
+          thinking,
+          steps,
+          citations: message.citations ?? [],
+          status: 'done',
+        })
         steps = []
+        thinkingParts = []
       }
     }
   }

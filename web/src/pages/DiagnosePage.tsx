@@ -2,7 +2,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Loader2, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
-import { SidebarTrigger } from '@/components/AppShell'
+import { KBManageHeader } from '@/components/kb/KBManageHeader'
 import { QuestionTable } from '@/components/diagnose/QuestionTable'
 import { ReportCompare } from '@/components/diagnose/ReportCompare'
 import { ReportHistory } from '@/components/diagnose/ReportHistory'
@@ -93,15 +93,10 @@ export function DiagnosePage() {
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <header className="flex h-13 shrink-0 items-center justify-between gap-2 px-3 sm:px-4">
-        <div className="flex min-w-0 items-center gap-2">
-          <SidebarTrigger />
-          <h1 className="truncate px-1.5 text-[15px] font-medium text-foreground/90">检索体检</h1>
-        </div>
-      </header>
+      <KBManageHeader activeTab="diagnose" />
 
       <ScrollArea className="min-h-0 flex-1" viewportRef={scrollRoot}>
-        <div className="mx-auto w-full max-w-4xl space-y-6 px-4 pt-3 pb-10 sm:px-6">
+        <div className="mx-auto w-full max-w-4xl space-y-6 px-4 pt-6 pb-10 sm:px-6">
           <div className="flex flex-wrap items-end justify-between gap-4">
             <div className="space-y-1">
               <h2 className="text-2xl font-semibold tracking-tight">体检与评测</h2>

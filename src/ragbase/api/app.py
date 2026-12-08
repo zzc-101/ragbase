@@ -809,12 +809,43 @@ def create_app(pipeline_factory=None, settings: Settings | None = None, ingest_f
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
 
-    @app.get("/chat/sessions", response_model=SessionListResponse, responses=error_models)
-    def list_chat_sessions(request: Request, kb: str | None = Query(None, description="可选，知识库 ID")):
-        """会话列表（按最近使用倒序，按知识库过滤）。直接读库，对话 Agent 未就绪时同样可用。"""
+    @app.get(
+        "/chat/sessions",
+        response_model=SessionListResponse,
+        response_model_exclude_none=True,
+        responses=error_models,
+    )
+    def list_chat_sessions(
+        request: Request,
+        kb: str | None = Query(None, description="可选，知识库 ID"),
+        scope: str = Query("kb", pattern="^(kb|all)$", description="kb：仅当前知识库（默认）；all：跨全部知识库并返回 kb_id"),
+    ):
+        """会话列表（按最近使用倒序）。直接读库，对话 Agent 未就绪时同样可用。"""
+        if scope == "all":
+            sessions = request.app.state.chat_store.list_sessions(kb_id=None)
+            return SessionListResponse(
+                sessions=[{**item, "updated_at": _iso(item["updated_at"])} for item in sessions]
+            )
         target_kb = _resolve_kb(request, kb)
         sessions = request.app.state.chat_store.list_sessions(kb_id=target_kb.id)
-        return SessionListResponse(sessions=[{**item, "updated_at": _iso(item["updated_at"])} for item in sessions])
+        if (
+            not sessions
+            and target_kb.id == DEFAULT_KB_ID
+            and request.app.state.chat is not None
+            and request.app.state.chat.store is not request.app.state.chat_store
+        ):
+            sessions = request.app.state.chat.list_sessions()
+        return SessionListResponse(
+            sessions=[
+                {
+                    "session_id": item["session_id"],
+                    "title": item["title"],
+                    "updated_at": _iso(item["updated_at"]),
+                    "message_count": item["message_count"],
+                }
+                for item in sessions
+            ]
+        )
 
     @app.get("/chat/sessions/{session_id}", response_model=SessionResponse, responses=error_models)
     def get_chat_session(request: Request, session_id: str = PathParam(pattern=SESSION_ID_PATTERN)):
@@ -1204,6 +1235,7 @@ def _mount_web(app: FastAPI, dist: Path) -> None:
 
     for route in (
         "/",
+        "/kbs",
         "/library",
         "/diagnose",
         "/c/{session_id}",

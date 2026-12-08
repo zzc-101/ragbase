@@ -2,7 +2,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, Eye, Loader2, RefreshCw, Save, Trash2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
-import { SidebarTrigger } from '@/components/AppShell'
+import { KBManageHeader } from '@/components/kb/KBManageHeader'
 import { JobCard } from '@/components/library/JobCard'
 import {
   AlertDialog,
@@ -128,20 +128,19 @@ export function KBSettingsPage() {
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <header className="flex h-13 shrink-0 items-center justify-between gap-2 px-3 sm:px-4">
-        <div className="flex min-w-0 items-center gap-2">
-          <SidebarTrigger />
-          <h1 className="truncate px-1.5 text-[15px] font-medium text-foreground/90">知识库设置</h1>
-        </div>
-        {kb && (
-          <Badge variant="secondary" className="rounded-full font-normal">
-            ID: {kb.id}
-          </Badge>
-        )}
-      </header>
+      <KBManageHeader
+        activeTab="settings"
+        actions={
+          kb && (
+            <Badge variant="secondary" className="hidden rounded-full font-mono text-[11px] font-normal sm:inline-flex">
+              {kb.id}
+            </Badge>
+          )
+        }
+      />
 
       <ScrollArea className="min-h-0 flex-1">
-        <div className="mx-auto w-full max-w-4xl space-y-6 px-4 pt-3 pb-12 sm:px-6">
+        <div className="mx-auto w-full max-w-4xl space-y-6 px-4 pt-6 pb-12 sm:px-6">
           <div className="space-y-1">
             <h2 className="text-2xl font-semibold tracking-tight">{kb?.name ?? kbId}</h2>
             <p className="text-sm text-muted-foreground">

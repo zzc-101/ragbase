@@ -200,14 +200,36 @@ def incomplete_turn_start(messages) -> int | None:
     return start if asked - answered else None
 
 
+def _extract_reasoning(message) -> str:
+    """从 AIMessage / AIMessageChunk 中提取思考过程增量或完整文本（兼容 reasoning_content / reasoning 与 thinking block）。"""
+    additional = getattr(message, "additional_kwargs", None) or {}
+    raw = additional.get("reasoning_content") or additional.get("reasoning")
+    if isinstance(raw, str) and raw:
+        return raw
+    content = getattr(message, "content", None)
+    if isinstance(content, list):
+        parts = []
+        for block in content:
+            if isinstance(block, dict) and block.get("type") in ("thinking", "reasoning"):
+                text = block.get("thinking") or block.get("reasoning") or block.get("text")
+                if isinstance(text, str) and text:
+                    parts.append(text)
+        if parts:
+            return "".join(parts)
+    return ""
+
+
 def render_history(messages, registry: CitationRegistry) -> list[dict]:
-    """消息 -> [{role, content, tool_calls? / citations?}]。工具消息只给摘要；助手消息带 citations：[(n, Document)]，按会话级登记表解析其正文里标注的 [n]。"""
+    """消息 -> [{role, content, thinking?, tool_calls?, citations?}]。工具消息只给摘要；助手消息带 citations：[(n, Document)]，按会话级登记表解析其正文里标注的 [n]。"""
     result = []
     for message in messages:
         if isinstance(message, HumanMessage):
             result.append({"role": "user", "content": message.text})
         elif isinstance(message, AIMessage):
             entry = {"role": "assistant", "content": message.text, "citations": registry.cited_in(message.text)}
+            thinking = _extract_reasoning(message).strip()
+            if thinking:
+                entry["thinking"] = thinking
             if message.tool_calls:
                 entry["tool_calls"] = [{"name": call["name"], "args": call["args"]} for call in message.tool_calls]
             result.append(entry)
@@ -353,6 +375,7 @@ class ChatService:
             finished, committing = False, False
             try:
                 streamed, final, tool_steps = "", None, set()
+                last_thinking_chunk_id: str | None = None
                 for mode, data in self.agent.stream(
                     payload, self._config(session_id), context=context, stream_mode=["messages", "updates"]
                 ):
@@ -360,6 +383,12 @@ class ChatService:
                         chunk, metadata = data
                         if not isinstance(chunk, AIMessageChunk) or metadata.get("langgraph_node") != "model":
                             continue
+                        reasoning = _extract_reasoning(chunk)
+                        if reasoning:
+                            if last_thinking_chunk_id is not None and chunk.id != last_thinking_chunk_id:
+                                yield "thinking", {"text": "\n\n"}
+                            last_thinking_chunk_id = chunk.id
+                            yield "thinking", {"text": reasoning}
                         if chunk.tool_call_chunks:
                             tool_steps.add(chunk.id)
                         if chunk.text and chunk.id not in tool_steps:

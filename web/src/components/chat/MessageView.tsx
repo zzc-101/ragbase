@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button'
 import type { ChatMessage } from '@/lib/chat-types'
 import { copyText } from '@/lib/clipboard'
 import { formatDuration } from '@/lib/time'
+import { ThinkingBlock } from './ThinkingBlock'
 import { ToolSteps } from './ToolSteps'
 
 const AnswerMarkdown = lazy(() => import('./AnswerMarkdown').then((m) => ({ default: m.AnswerMarkdown })))
@@ -51,11 +52,19 @@ export const MessageView = memo(function MessageView({ message, onSelectCitation
 
   const streaming = message.status === 'streaming'
   const hasText = message.content.trim().length > 0
+  const hasThinking = Boolean(message.thinking?.trim())
   const hasRunningStep = message.steps.some((step) => step.status === 'running')
 
   return (
     <article className="min-w-0" aria-busy={streaming}>
       <ToolSteps steps={message.steps} />
+      {hasThinking && (
+        <ThinkingBlock
+          thinking={message.thinking!}
+          active={streaming && !hasText && !hasRunningStep}
+          thinkingMs={message.thinkingMs}
+        />
+      )}
       {hasText ? (
         <Suspense fallback={<div className="answer whitespace-pre-wrap">{message.content}</div>}>
           <AnswerMarkdown
@@ -67,7 +76,13 @@ export const MessageView = memo(function MessageView({ message, onSelectCitation
         </Suspense>
       ) : (
         streaming &&
-        !hasRunningStep && <p className="stream-caret answer text-muted-foreground" aria-label="正在思考" />
+        !hasRunningStep &&
+        !hasThinking && (
+          <p className="inline-flex items-center gap-2 text-sm text-muted-foreground" aria-label="正在思考">
+            <span className="size-2 animate-pulse rounded-full bg-foreground/60" aria-hidden />
+            <span>正在思考…</span>
+          </p>
+        )
       )}
 
       {message.status === 'stopped' && <p className="mt-2 text-xs text-muted-foreground">已停止生成</p>}

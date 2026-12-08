@@ -6,6 +6,7 @@ import { Composer } from '@/components/chat/Composer'
 import { EmptyState } from '@/components/chat/EmptyState'
 import { MessageList } from '@/components/chat/MessageList'
 import { SourcesPanel } from '@/components/chat/SourcesPanel'
+import { KBSelector } from '@/components/kb/KBSelector'
 import { Button } from '@/components/ui/button'
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from '@/components/ui/sheet'
 import { useHealth, useSessions } from '@/hooks/queries'
@@ -17,13 +18,12 @@ import { cn } from '@/lib/utils'
 export function ChatPage() {
   const { sessionId: routeId } = useParams()
   const navigate = useNavigate()
-  const { kb, basePath } = useKB()
+  const { basePath } = useKB()
   const chat = useChat()
   const { data: sessions } = useSessions()
   const { data: health } = useHealth()
 
   const wideSources = useMediaQuery('(min-width: 1280px)')
-  // 默认收起右侧依据面板，点击引用编号或“依据”按钮时再展开（ChatGPT Sources 体验）
   const [panelOpen, setPanelOpen] = useState(false)
   const [sourcesSheet, setSourcesSheet] = useState(false)
   const [selection, setSelection] = useState<{ key: string; messageId: string; n: number | null } | null>(null)
@@ -54,7 +54,6 @@ export function ChatPage() {
   const onOpenSources = useCallback((messageId: string) => openSources(messageId, null), [openSources])
 
   const title = sessions?.find((s) => s.session_id === chat.sessionId)?.title
-  const heading = title ?? kb?.name ?? (health?.llm_model ? health.llm_model : 'ragbase')
   const empty = chat.messages.length === 0
   const agentDown = health && !(health.status === 'ok' && health.agent_ready)
   const citationCount = shown?.citations.length ?? 0
@@ -71,11 +70,19 @@ export function ChatPage() {
   return (
     <div className="flex h-full min-h-0">
       <section className="flex min-w-0 flex-1 flex-col">
-        {/* 单层极简顶栏（无厚重分割线） */}
+        {/* 单层极简顶栏：ChatGPT 风格左上角知识库切换器 */}
         <header className="flex h-13 shrink-0 items-center justify-between gap-2 px-3 sm:px-4">
-          <div className="flex min-w-0 items-center gap-2">
+          <div className="flex min-w-0 items-center gap-1.5">
             <SidebarTrigger />
-            <h2 className="truncate px-1.5 text-[15px] font-medium text-foreground/90">{heading}</h2>
+            <KBSelector mode="chat" />
+            {title && (
+              <>
+                <span className="hidden text-muted-foreground/40 sm:inline" aria-hidden>
+                  /
+                </span>
+                <span className="hidden truncate text-sm text-muted-foreground sm:inline">{title}</span>
+              </>
+            )}
           </div>
 
           {(citationCount > 0 || panelOpen) && (
@@ -101,7 +108,7 @@ export function ChatPage() {
         {agentDown && (
           <div role="status" className="mx-auto mb-2 flex w-full max-w-[768px] items-center gap-2 rounded-xl border border-warning/30 bg-warning/10 px-4 py-2 text-xs text-warning">
             <AlertTriangle className="size-4 shrink-0" />
-            {health?.status === 'ok' ? '大模型未配置，暂时不能对话（仍可在知识库页管理文档）。' : '索引尚未就绪，暂时不能对话。'}
+            {health?.status === 'ok' ? '大模型未配置，暂时不能对话（仍可在知识库管理中维护文档）。' : '当前知识库索引尚未就绪，请先在知识库管理中上传文档。'}
           </div>
         )}
 

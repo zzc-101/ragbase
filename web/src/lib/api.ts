@@ -82,11 +82,13 @@ export interface SessionSummary {
   title: string
   updated_at: string
   message_count: number
+  kb_id?: string
 }
 
 export interface SessionMessage {
   role: 'user' | 'assistant' | 'tool'
   content: string
+  thinking?: string | null
   tool_calls?: ToolCallInfo[] | null
   /** 助手消息正文里标注了 [n] 的片段（会话级编号）；其他角色为空 */
   citations?: Citation[]
@@ -518,6 +520,9 @@ export function uploadDocument(file: File, onProgress?: (fraction: number) => vo
 
 export const listSessions = (kb?: string) =>
   request<{ sessions: SessionSummary[] }>(withKb('/chat/sessions', kb)).then((r) => r.sessions)
+
+export const listAllSessions = () =>
+  request<{ sessions: SessionSummary[] }>('/chat/sessions?scope=all').then((r) => r.sessions)
 
 export const getSession = (id: string) =>
   request<{ session_id: string; messages: SessionMessage[] }>(`/chat/sessions/${encodeURIComponent(id)}`)

@@ -30,18 +30,58 @@ def create_chat_model(settings: Settings, purpose: LlmPurpose = "answer") -> Bas
     if not config.configured:
         return None
     if config.protocol == "openai":
-        from langchain_openai import ChatOpenAI
-
-        return ChatOpenAI(
-            model=config.model,
-            api_key=config.api_key,
-            base_url=config.base_url,
-            temperature=config.temperature,
-            max_tokens=config.max_tokens,
-            timeout=config.timeout,
-            max_retries=config.max_retries,
-        )
+        return _create_reasoning_chat_openai(config)
     raise ValueError(f"未实现的大模型协议：{config.protocol!r}")  # SUPPORTED_PROTOCOLS 与上面的分支不同步时才会到这
+
+
+def _extract_raw_reasoning(mapping: dict | None) -> str:
+    if not isinstance(mapping, dict):
+        return ""
+    value = mapping.get("reasoning_content") or mapping.get("reasoning")
+    return value if isinstance(value, str) else ""
+
+
+def _create_reasoning_chat_openai(config: LLMConfig) -> BaseChatModel:
+    """ChatOpenAI 的轻量扩展：保留 OpenAI 兼容思考模型（豆包 / DeepSeek R1 / Qwen3 等）返回的
+    reasoning_content / reasoning 字段到 additional_kwargs['reasoning_content']，
+    非思考模型行为与原生 ChatOpenAI 完全一致。
+    """
+    from langchain_openai import ChatOpenAI
+
+    class ReasoningChatOpenAI(ChatOpenAI):
+        def _convert_chunk_to_generation_chunk(self, chunk: dict, default_chunk_class: type, base_generation_info: dict | None):
+            gen = super()._convert_chunk_to_generation_chunk(chunk, default_chunk_class, base_generation_info)
+            if gen is None:
+                return None
+            choices = chunk.get("choices") or (chunk.get("chunk") or {}).get("choices") or []
+            if choices:
+                reasoning = _extract_raw_reasoning(choices[0].get("delta"))
+                if reasoning:
+                    gen.message.additional_kwargs["reasoning_content"] = reasoning
+            return gen
+
+        def _create_chat_result(self, response, generation_info: dict | None = None):
+            result = super()._create_chat_result(response, generation_info)
+            response_dict = (
+                response
+                if isinstance(response, dict)
+                else response.model_dump(exclude={"choices": {"__all__": {"message": {"parsed"}}}}, warnings=False)
+            )
+            for gen, choice in zip(result.generations, response_dict.get("choices") or []):
+                reasoning = _extract_raw_reasoning((choice or {}).get("message"))
+                if reasoning:
+                    gen.message.additional_kwargs["reasoning_content"] = reasoning
+            return result
+
+    return ReasoningChatOpenAI(
+        model=config.model,
+        api_key=config.api_key,
+        base_url=config.base_url,
+        temperature=config.temperature,
+        max_tokens=config.max_tokens,
+        timeout=config.timeout,
+        max_retries=config.max_retries,
+    )
 
 
 def create_ragas_llm(settings: Settings, cache=None):

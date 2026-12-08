@@ -1,9 +1,8 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { BookOpen, Check, ChevronsUpDown, PanelLeftClose, Plus, Settings, SquarePen, Stethoscope, Trash2 } from 'lucide-react'
-import { useState } from 'react'
+import { Database, PanelLeftClose, SquarePen, Trash2 } from 'lucide-react'
+import { useMemo, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router'
 import { toast } from 'sonner'
-import { CreateKBDialog } from '@/components/kb/CreateKBDialog'
 import { StatusPill } from '@/components/StatusPill'
 import { ThemeToggle } from '@/components/ThemeToggle'
 import {
@@ -17,31 +16,17 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
-import { queryKeys, useDocuments, useSessions } from '@/hooks/queries'
+import { queryKeys, useSessions } from '@/hooks/queries'
 import { useChat } from '@/hooks/useChat'
 import { useKB } from '@/hooks/useKB'
-import { ApiError, deleteSession, type KnowledgeBase, type SessionSummary } from '@/lib/api'
+import { ApiError, deleteSession, type SessionSummary } from '@/lib/api'
 import { cn } from '@/lib/utils'
 
 interface Props {
   onNavigate?: () => void
   onCollapse?: () => void
-}
-
-const KB_DOT: Record<KnowledgeBase['status'], string> = {
-  ready: 'bg-success',
-  rebuilding: 'bg-warning',
-  error: 'bg-destructive',
 }
 
 function BrandMark() {
@@ -58,19 +43,22 @@ function BrandMark() {
 
 export function SessionSidebar({ onNavigate, onCollapse }: Props) {
   const { pathname } = useLocation()
-  const { kbId, kb, kbs, basePath, switchKB } = useKB()
+  const { kbId, kbs, basePath } = useKB()
   const { sessionId: activeChatId, forget } = useChat()
   const { data: sessions, isLoading, isError } = useSessions()
-  const { data: documents } = useDocuments()
   const queryClient = useQueryClient()
   const navigate = useNavigate()
   const [pendingDelete, setPendingDelete] = useState<SessionSummary | null>(null)
-  const [createOpen, setCreateOpen] = useState(false)
 
-  const inLibrary = pathname.endsWith('/library')
-  const inDiagnose = pathname.endsWith('/diagnose')
-  const inSettings = pathname.endsWith('/settings')
-  const inNewChat = !inLibrary && !inDiagnose && !inSettings && !pathname.includes('/c/')
+  const kbNameMap = useMemo(() => new Map(kbs.map((item) => [item.id, item.name])), [kbs])
+  const multiKB = kbs.length > 1
+
+  const inKBManage =
+    pathname === '/kbs' ||
+    pathname.endsWith('/library') ||
+    pathname.endsWith('/diagnose') ||
+    pathname.endsWith('/settings')
+  const inNewChat = !inKBManage && !pathname.includes('/c/')
 
   const remove = useMutation({
     mutationFn: async (id: string) => {
@@ -83,7 +71,7 @@ export function SessionSidebar({ onNavigate, onCollapse }: Props) {
     },
     onSuccess: (id) => {
       forget(id)
-      void queryClient.invalidateQueries({ queryKey: queryKeys.sessions(kbId) })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.sessions })
       if (id === activeChatId) navigate(basePath)
       toast.success('已删除会话')
     },
@@ -127,68 +115,20 @@ export function SessionSidebar({ onNavigate, onCollapse }: Props) {
         )}
       </div>
 
-      {/* 知识库切换器 */}
-      <div className="shrink-0 px-2 pb-2">
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <button
-              type="button"
-              aria-label="切换知识库"
-              className="flex h-9 w-full items-center gap-2 rounded-lg border border-border/70 bg-background px-2.5 text-left text-sm transition-colors hover:bg-accent/70 focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none"
-            >
-              <span className={cn('size-2 shrink-0 rounded-full', KB_DOT[kb?.status ?? 'ready'])} aria-hidden />
-              <span className="min-w-0 flex-1 truncate font-medium">{kb?.name ?? kbId}</span>
-              <ChevronsUpDown className="size-3.5 shrink-0 text-muted-foreground" />
-            </button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="start" className="w-[244px] rounded-xl">
-            <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">切换知识库</DropdownMenuLabel>
-            {kbs.map((item) => (
-              <DropdownMenuItem
-                key={item.id}
-                onSelect={() => {
-                  switchKB(item.id)
-                  onNavigate?.()
-                }}
-              >
-                <span className={cn('size-2 shrink-0 rounded-full', KB_DOT[item.status])} aria-hidden />
-                <span className="min-w-0 flex-1 truncate">{item.name}</span>
-                {item.id === kbId && <Check className="size-3.5 shrink-0" />}
-              </DropdownMenuItem>
-            ))}
-            <DropdownMenuSeparator />
-            <DropdownMenuItem onSelect={() => setCreateOpen(true)}>
-              <Plus className="size-4" />
-              <span>新建知识库</span>
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
-      </div>
-
-      {/* 主功能导航 */}
+      {/* 极简主导航：只保留「新对话」与「知识库管理」 */}
       <nav aria-label="主导航" className="shrink-0 space-y-0.5 px-2 pb-3">
         <Link to={basePath} onClick={onNavigate} className={navItemClass(inNewChat && !activeChatId)}>
           <SquarePen className="size-4 shrink-0 text-muted-foreground" />
           <span>新对话</span>
         </Link>
-        <Link to={`${basePath}/library`} onClick={onNavigate} aria-current={inLibrary ? 'page' : undefined} className={navItemClass(inLibrary)}>
-          <BookOpen className="size-4 shrink-0 text-muted-foreground" />
-          <span className="flex-1 truncate">知识库</span>
-          {documents && documents.length > 0 && (
-            <span className="tabular text-xs text-muted-foreground">{documents.length}</span>
-          )}
-        </Link>
-        <Link to={`${basePath}/diagnose`} onClick={onNavigate} aria-current={inDiagnose ? 'page' : undefined} className={navItemClass(inDiagnose)}>
-          <Stethoscope className="size-4 shrink-0 text-muted-foreground" />
-          <span>体检</span>
-        </Link>
-        <Link to={`${basePath}/settings`} onClick={onNavigate} aria-current={inSettings ? 'page' : undefined} className={navItemClass(inSettings)}>
-          <Settings className="size-4 shrink-0 text-muted-foreground" />
-          <span>库设置</span>
+        <Link to="/kbs" onClick={onNavigate} aria-current={inKBManage ? 'page' : undefined} className={navItemClass(inKBManage)}>
+          <Database className="size-4 shrink-0 text-muted-foreground" />
+          <span className="flex-1 truncate">知识库管理</span>
+          {kbs.length > 0 && <span className="tabular text-xs text-muted-foreground">{kbs.length}</span>}
         </Link>
       </nav>
 
-      {/* 历史对话 */}
+      {/* 历史对话（跨知识库统一展示，点击自动切回对应知识库） */}
       <div className="flex min-h-0 flex-1 flex-col">
         <div className="px-4 pb-1.5 text-[11px] font-medium text-muted-foreground/80">历史对话</div>
         <ScrollArea className="min-h-0 flex-1">
@@ -206,19 +146,26 @@ export function SessionSidebar({ onNavigate, onCollapse }: Props) {
             )}
             <ul className="space-y-0.5">
               {sessions?.map((session) => {
-                const active = !inLibrary && !inDiagnose && !inSettings && session.session_id === activeChatId
+                const targetKb = session.kb_id || kbId
+                const active = !inKBManage && session.session_id === activeChatId
+                const kbLabel = multiKB ? kbNameMap.get(targetKb) ?? targetKb : null
                 return (
                   <li key={session.session_id} className="group relative">
                     <Link
-                      to={`${basePath}/c/${session.session_id}`}
+                      to={`/kb/${encodeURIComponent(targetKb)}/c/${session.session_id}`}
                       onClick={onNavigate}
                       aria-current={active ? 'page' : undefined}
                       className={cn(
-                        'flex h-9 items-center rounded-lg px-2.5 pr-8 text-[13.5px] transition-colors duration-150 focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none',
+                        'block rounded-lg px-2.5 py-2 pr-8 transition-colors duration-150 focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none',
                         active ? 'bg-accent font-medium text-foreground' : 'text-foreground/85 hover:bg-accent/70',
                       )}
                     >
-                      <span className="truncate">{session.title}</span>
+                      <span className="block truncate text-[13.5px] leading-snug">{session.title}</span>
+                      {kbLabel && (
+                        <span className="mt-0.5 block truncate text-[11px] font-normal text-muted-foreground">
+                          {kbLabel}
+                        </span>
+                      )}
                     </Link>
                     <Button
                       variant="ghost"
@@ -242,8 +189,6 @@ export function SessionSidebar({ onNavigate, onCollapse }: Props) {
         <StatusPill />
         <ThemeToggle />
       </div>
-
-      <CreateKBDialog open={createOpen} onOpenChange={setCreateOpen} onCreated={() => onNavigate?.()} />
 
       <AlertDialog open={pendingDelete !== null} onOpenChange={(open) => !open && setPendingDelete(null)}>
         <AlertDialogContent>

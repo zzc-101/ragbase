@@ -8,6 +8,7 @@ import { KBProvider, useKB } from '@/hooks/useKB'
 import { ChatPage } from '@/pages/ChatPage'
 import { DiagnosePage } from '@/pages/DiagnosePage'
 import { KBSettingsPage } from '@/pages/KBSettingsPage'
+import { KBsPage } from '@/pages/KBsPage'
 import { LibraryPage } from '@/pages/LibraryPage'
 
 function LegacyRedirect({ suffix = '' }: { suffix?: string }) {
@@ -29,6 +30,7 @@ export default function App() {
           <Routes>
             <Route element={<AppShell />}>
               <Route index element={<LegacyRedirect />} />
+              <Route path="kbs" element={<KBsPage />} />
               <Route path="library" element={<LegacyRedirect suffix="/library" />} />
               <Route path="diagnose" element={<LegacyRedirect suffix="/diagnose" />} />
               <Route path="c/:sessionId" element={<LegacySessionRedirect />} />

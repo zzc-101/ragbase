@@ -83,6 +83,7 @@ export async function* readSSE(body: ReadableStream<Uint8Array>): AsyncGenerator
 export type ChatEvent =
   | { type: 'session'; session_id: string }
   | { type: 'tool_call'; name: string; args: Record<string, unknown> }
+  | { type: 'thinking'; text: string }
   | { type: 'token'; text: string }
   | { type: 'citations'; citations: Citation[] }
   | { type: 'done'; answer: string; took_ms: number }
@@ -99,6 +100,7 @@ export async function* chatEvents(body: ReadableStream<Uint8Array>): AsyncGenera
     switch (message.event) {
       case 'session':
       case 'tool_call':
+      case 'thinking':
       case 'token':
       case 'citations':
       case 'done':

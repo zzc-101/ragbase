@@ -311,6 +311,55 @@ def test_api_ask_server_error_returns_502_unified_error():
     assert SECRET not in response.text and not re.search(r"500|stub boom", response.text)
 
 
+def test_reasoning_content_streaming_and_history():
+    import httpx
+    from ragbase.agent.service import build_chat_service
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        body = json.loads(req.content)
+        if body.get("stream"):
+            sse = (
+                'data: {"id":"c1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant","reasoning_content":"先理清题意，"},"finish_reason":null}]}\n\n'
+                'data: {"id":"c1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"reasoning_content":"再组织回答。"},"finish_reason":null}]}\n\n'
+                'data: {"id":"c1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"你好！"},"finish_reason":null}]}\n\n'
+                'data: {"id":"c1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n'
+                "data: [DONE]\n\n"
+            )
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse.encode("utf-8"))
+        return httpx.Response(
+            200,
+            json={
+                "id": "c2",
+                "object": "chat.completion",
+                "choices": [{"index": 0, "message": {"role": "assistant", "content": "你好！", "reasoning_content": "非流式思考"}, "finish_reason": "stop"}],
+            },
+        )
+
+    settings = Settings(_env_file=None, llm_model="reason-model", llm_api_key=SECRET, llm_base_url="http://mock/v1")
+    llm = create_chat_model(settings)
+    llm.http_client = httpx.Client(transport=httpx.MockTransport(handler))
+    # 重建内部 openai client 以使用 mock http_client
+    llm = type(llm)(
+        model="reason-model",
+        api_key=SECRET,
+        base_url="http://mock/v1",
+        http_client=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+    # 1. 非流式保留 reasoning_content
+    msg = llm.invoke("你好")
+    assert msg.additional_kwargs.get("reasoning_content") == "非流式思考"
+
+    # 2. 流式通过 ChatService.stream 产出 thinking + token 事件，并在历史里保留 thinking
+    chat = build_chat_service(_pipeline(settings), settings, model=llm)
+    events = list(chat.stream("s-think", "你好"))
+    thinking_text = "".join(data["text"] for kind, data in events if kind == "thinking")
+    token_text = "".join(data["text"] for kind, data in events if kind == "token")
+    assert thinking_text == "先理清题意，再组织回答。", thinking_text
+    assert token_text == "你好！", token_text
+    hist = chat.history("s-think")
+    assert hist and hist[-1]["thinking"] == "先理清题意，再组织回答。", hist
+
+
 if __name__ == "__main__":
     tests = [value for name, value in sorted(globals().items()) if name.startswith("test_")]
     started = time.perf_counter()

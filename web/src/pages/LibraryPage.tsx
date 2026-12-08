@@ -1,9 +1,8 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { Loader2, RefreshCw, Settings } from 'lucide-react'
+import { Loader2, RefreshCw } from 'lucide-react'
 import { useState } from 'react'
-import { Link } from 'react-router'
 import { toast } from 'sonner'
-import { SidebarTrigger } from '@/components/AppShell'
+import { KBManageHeader } from '@/components/kb/KBManageHeader'
 import { BookCard } from '@/components/library/BookCard'
 import { JobCard } from '@/components/library/JobCard'
 import { UploadDropzone } from '@/components/library/UploadDropzone'
@@ -27,7 +26,7 @@ import { displayBookName } from '@/lib/books'
 
 export function LibraryPage() {
   const queryClient = useQueryClient()
-  const { kbId, kb, basePath } = useKB()
+  const { kbId } = useKB()
   const documents = useDocuments()
   const ingest = useIngestJob()
   const [pendingDelete, setPendingDelete] = useState<DocumentInfo | null>(null)
@@ -56,18 +55,9 @@ export function LibraryPage() {
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <header className="flex h-13 shrink-0 items-center justify-between gap-2 px-3 sm:px-4">
-        <div className="flex min-w-0 items-center gap-2">
-          <SidebarTrigger />
-          <h1 className="truncate px-1.5 text-[15px] font-medium text-foreground/90">{kb?.name ?? '知识库'}</h1>
-        </div>
-        <div className="flex items-center gap-2">
-          <Button asChild variant="ghost" size="sm" className="rounded-full text-muted-foreground">
-            <Link to={`${basePath}/settings`}>
-              <Settings className="size-3.5" />
-              切片 {kb?.chunk_size ?? 500}/{kb?.chunk_overlap ?? 50}
-            </Link>
-          </Button>
+      <KBManageHeader
+        activeTab="library"
+        actions={
           <Button
             variant="outline"
             size="sm"
@@ -78,11 +68,11 @@ export function LibraryPage() {
             {ingest.rescan.isPending ? <Loader2 className="animate-spin" /> : <RefreshCw />}
             重新扫描
           </Button>
-        </div>
-      </header>
+        }
+      />
 
       <ScrollArea className="min-h-0 flex-1">
-        <div className="mx-auto w-full max-w-4xl space-y-6 px-4 pt-3 pb-10 sm:px-6">
+        <div className="mx-auto w-full max-w-4xl space-y-6 px-4 pt-6 pb-10 sm:px-6">
           <div className="space-y-1">
             <h2 className="text-2xl font-semibold tracking-tight">文档管理</h2>
             <p className="tabular text-sm text-muted-foreground">

@@ -109,6 +109,7 @@ class ChatResponse(BaseModel):
 class SessionMessage(BaseModel):
     role: Literal["user", "assistant", "tool"]
     content: str = Field(description="工具消息只给前 80 字的摘要")
+    thinking: str | None = Field(None, description="思考模型的推理过程（无则为 null）")
     tool_calls: list[ToolCallInfo] | None = Field(None, description="助手消息发起的工具调用")
     citations: list[Citation] = Field(default_factory=list, description="助手消息正文里标注了 [n] 的片段（会话级编号）；其他角色为空")
 
@@ -123,6 +124,7 @@ class SessionSummary(BaseModel):
     title: str = Field(description="第一条用户消息（单行，最多 30 字，超出加省略号）")
     updated_at: str = Field(description="最近使用时间（UTC，ISO 8601）")
     message_count: int = Field(description="用户消息与最终回答的条数（不含工具调用步骤）")
+    kb_id: str | None = Field(None, description="所属知识库 ID（scope=all 时返回）")
 
 
 class SessionListResponse(BaseModel):

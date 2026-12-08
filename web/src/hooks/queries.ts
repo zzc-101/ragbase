@@ -1,12 +1,12 @@
 import { useQuery } from '@tanstack/react-query'
-import { getDocuments, getHealth, getReport, listKnowledgeBases, listQuestions, listReports, listSessions } from '@/lib/api'
+import { getDocuments, getHealth, getReport, listAllSessions, listKnowledgeBases, listQuestions, listReports } from '@/lib/api'
 import { kbQueryKey, useKB } from './useKB'
 
 export const queryKeys = {
   knowledgeBases: kbQueryKey,
   health: (kb?: string) => (kb ? (['health', kb] as const) : (['health'] as const)),
   documents: (kb?: string) => (kb ? (['documents', kb] as const) : (['documents'] as const)),
-  sessions: (kb?: string) => (kb ? (['sessions', kb] as const) : (['sessions'] as const)),
+  sessions: ['sessions'] as const,
   job: (id: string) => ['job', id] as const,
   questions: (kb?: string) => (kb ? (['questions', kb] as const) : (['questions'] as const)),
   reports: (kb?: string) => (kb ? (['reports', kb] as const) : (['reports'] as const)),
@@ -35,8 +35,7 @@ export function useDocuments() {
 }
 
 export function useSessions() {
-  const { kbId } = useKB()
-  return useQuery({ queryKey: queryKeys.sessions(kbId), queryFn: () => listSessions(kbId) })
+  return useQuery({ queryKey: queryKeys.sessions, queryFn: listAllSessions })
 }
 
 export function useQuestions() {

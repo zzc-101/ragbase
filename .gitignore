@@ -3,6 +3,7 @@
 !.env.example
 chroma_db/
 qdrant_db/
+kbs/
 ragbase-home/
 __pycache__/
 *.pyc
