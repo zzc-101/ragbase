@@ -265,6 +265,14 @@ export interface Report {
   concurrent_chat_requests: number
 }
 
+export interface KBEffectiveConfig {
+  retrieval_mode: RetrievalMode
+  rerank_k: number
+  min_score: number
+  context_min_score: number
+  default_system_prompt: string
+}
+
 export interface KnowledgeBase {
   id: string
   name: string
@@ -272,8 +280,12 @@ export interface KnowledgeBase {
   collection: string
   chunk_size: number
   chunk_overlap: number
+  retrieval_mode: RetrievalMode | null
+  rerank_k: number | null
   min_score: number | null
   context_min_score: number | null
+  system_prompt: string | null
+  effective?: KBEffectiveConfig | null
   status: 'ready' | 'rebuilding' | 'error'
   last_error: string | null
   chunk_count: number | null
@@ -287,6 +299,11 @@ export interface KnowledgeBaseCreate {
   description?: string
   chunk_size?: number
   chunk_overlap?: number
+  retrieval_mode?: RetrievalMode | null
+  rerank_k?: number | null
+  min_score?: number | null
+  context_min_score?: number | null
+  system_prompt?: string | null
 }
 
 export interface KnowledgeBaseUpdate {
@@ -294,8 +311,11 @@ export interface KnowledgeBaseUpdate {
   description?: string
   chunk_size?: number
   chunk_overlap?: number
+  retrieval_mode?: RetrievalMode | null
+  rerank_k?: number | null
   min_score?: number | null
   context_min_score?: number | null
+  system_prompt?: string | null
 }
 
 export interface KnowledgeBaseUpdateResponse extends KnowledgeBase {

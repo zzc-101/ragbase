@@ -14,6 +14,10 @@ DEFAULT_KB_ID = "default"
 KB_ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 CHUNK_SIZE_MIN = 100
 CHUNK_SIZE_MAX = 2000
+RERANK_K_MIN = 1
+RERANK_K_MAX = 20
+SYSTEM_PROMPT_MAX_CHARS = 4000
+VALID_RETRIEVAL_MODES = ("hybrid", "vector", "bm25")
 VALID_STATUSES = ("ready", "rebuilding", "error")
 
 
@@ -41,8 +45,11 @@ class KnowledgeBase:
     collection: str
     chunk_size: int
     chunk_overlap: int
+    retrieval_mode: str | None
+    rerank_k: int | None
     min_score: float | None
     context_min_score: float | None
+    system_prompt: str | None
     status: str
     last_error: str | None
     created_at: str
@@ -87,7 +94,38 @@ def validate_optional_score(value: float | None, field: str) -> float | None:
     return float(value)
 
 
+def validate_optional_mode(value: str | None) -> str | None:
+    if value is None:
+        return None
+    clean = str(value).strip().lower()
+    if not clean:
+        return None
+    if clean not in VALID_RETRIEVAL_MODES:
+        raise KBValidationError(f"retrieval_mode 必须是 {VALID_RETRIEVAL_MODES} 之一")
+    return clean
+
+
+def validate_optional_rerank_k(value: int | None) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or not (RERANK_K_MIN <= value <= RERANK_K_MAX):
+        raise KBValidationError(f"rerank_k 必须是 {RERANK_K_MIN} ~ {RERANK_K_MAX} 之间的整数")
+    return value
+
+
+def validate_optional_prompt(value: str | None) -> str | None:
+    if value is None:
+        return None
+    clean = str(value).strip()
+    if not clean:
+        return None
+    if len(clean) > SYSTEM_PROMPT_MAX_CHARS:
+        raise KBValidationError(f"system_prompt 不能超过 {SYSTEM_PROMPT_MAX_CHARS} 字")
+    return clean
+
+
 def _row_to_kb(row: sqlite3.Row) -> KnowledgeBase:
+    keys = row.keys()
     return KnowledgeBase(
         id=row["id"],
         name=row["name"],
@@ -95,8 +133,11 @@ def _row_to_kb(row: sqlite3.Row) -> KnowledgeBase:
         collection=row["collection"],
         chunk_size=row["chunk_size"],
         chunk_overlap=row["chunk_overlap"],
+        retrieval_mode=row["retrieval_mode"] if "retrieval_mode" in keys else None,
+        rerank_k=row["rerank_k"] if "rerank_k" in keys else None,
         min_score=row["min_score"],
         context_min_score=row["context_min_score"],
+        system_prompt=row["system_prompt"] if "system_prompt" in keys else None,
         status=row["status"],
         last_error=row["last_error"],
         created_at=row["created_at"],
@@ -146,14 +187,20 @@ class KBStore:
         description: str = "",
         chunk_size: int = DEFAULT_CHUNK_SIZE,
         chunk_overlap: int = DEFAULT_CHUNK_OVERLAP,
+        retrieval_mode: str | None = None,
+        rerank_k: int | None = None,
         min_score: float | None = None,
         context_min_score: float | None = None,
+        system_prompt: str | None = None,
     ) -> KnowledgeBase:
         clean_name = validate_name(name)
         clean_desc = (description or "").strip()[:500]
         size, overlap = validate_chunk_params(chunk_size, chunk_overlap)
+        mode = validate_optional_mode(retrieval_mode)
+        top_k = validate_optional_rerank_k(rerank_k)
         min_s = validate_optional_score(min_score, "min_score")
         ctx_s = validate_optional_score(context_min_score, "context_min_score")
+        prompt = validate_optional_prompt(system_prompt)
         final_id = validate_kb_id(kb_id) if kb_id else f"kb-{secrets.token_hex(4)}"
         collection = f"kb_{final_id.replace('-', '_')}"
         now = _now_iso()
@@ -161,10 +208,10 @@ class KBStore:
             with self._db.transaction() as conn:
                 conn.execute(
                     "INSERT INTO knowledge_bases "
-                    "(id, name, description, collection, chunk_size, chunk_overlap, min_score, context_min_score, "
-                    "status, last_error, created_at, updated_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'ready', NULL, ?, ?)",
-                    (final_id, clean_name, clean_desc, collection, size, overlap, min_s, ctx_s, now, now),
+                    "(id, name, description, collection, chunk_size, chunk_overlap, retrieval_mode, rerank_k, "
+                    "min_score, context_min_score, system_prompt, status, last_error, created_at, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ready', NULL, ?, ?)",
+                    (final_id, clean_name, clean_desc, collection, size, overlap, mode, top_k, min_s, ctx_s, prompt, now, now),
                 )
         except sqlite3.IntegrityError as exc:
             msg = str(exc).lower()
@@ -181,10 +228,16 @@ class KBStore:
         description: str | None = None,
         chunk_size: int | None = None,
         chunk_overlap: int | None = None,
+        retrieval_mode: str | None = None,
+        rerank_k: int | None = None,
         min_score: float | None = None,
         context_min_score: float | None = None,
+        system_prompt: str | None = None,
+        clear_retrieval_mode: bool = False,
+        clear_rerank_k: bool = False,
         clear_min_score: bool = False,
         clear_context_min_score: bool = False,
+        clear_system_prompt: bool = False,
     ) -> tuple[KnowledgeBase, bool]:
         """更新知识库信息；返回 (更新后的 KnowledgeBase, rebuild_required)。"""
         current = self.require(kb_id)
@@ -193,6 +246,12 @@ class KBStore:
         new_size = chunk_size if chunk_size is not None else current.chunk_size
         new_overlap = chunk_overlap if chunk_overlap is not None else current.chunk_overlap
         new_size, new_overlap = validate_chunk_params(new_size, new_overlap)
+        new_mode = None if clear_retrieval_mode else (
+            validate_optional_mode(retrieval_mode) if retrieval_mode is not None else current.retrieval_mode
+        )
+        new_top_k = None if clear_rerank_k else (
+            validate_optional_rerank_k(rerank_k) if rerank_k is not None else current.rerank_k
+        )
         new_min = None if clear_min_score else (
             validate_optional_score(min_score, "min_score") if min_score is not None else current.min_score
         )
@@ -201,14 +260,17 @@ class KBStore:
             if context_min_score is not None
             else current.context_min_score
         )
+        new_prompt = None if clear_system_prompt else (
+            validate_optional_prompt(system_prompt) if system_prompt is not None else current.system_prompt
+        )
         rebuild_required = (new_size != current.chunk_size) or (new_overlap != current.chunk_overlap)
         now = _now_iso()
         try:
             with self._db.transaction() as conn:
                 conn.execute(
                     "UPDATE knowledge_bases SET name=?, description=?, chunk_size=?, chunk_overlap=?, "
-                    "min_score=?, context_min_score=?, updated_at=? WHERE id=?",
-                    (new_name, new_desc, new_size, new_overlap, new_min, new_ctx, now, kb_id),
+                    "retrieval_mode=?, rerank_k=?, min_score=?, context_min_score=?, system_prompt=?, updated_at=? WHERE id=?",
+                    (new_name, new_desc, new_size, new_overlap, new_mode, new_top_k, new_min, new_ctx, new_prompt, now, kb_id),
                 )
         except sqlite3.IntegrityError as exc:
             raise KBConflictError(f"知识库名称已存在：{new_name}") from exc

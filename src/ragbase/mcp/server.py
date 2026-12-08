@@ -415,22 +415,26 @@ class MCPServer:
                 return _tool_text("参数错误：sources 必须为书名字符串数组。", is_error=True)
             sources = list(dict.fromkeys(s.strip() for s in sources if s.strip())) or None
 
-        top_k = args.get("top_k", self._settings.rerank_k)
+        registry = self._get_registry() if self._get_registry else None
+        kb_cfg = registry.settings_for(kb) if (kb is not None and registry is not None) else self._settings
+
+        top_k = args.get("top_k", kb_cfg.rerank_k)
         if not isinstance(top_k, int) or isinstance(top_k, bool) or not (1 <= top_k <= 20):
             return _tool_text("参数错误：top_k 必须为 1~20 的整数。", is_error=True)
 
         mode = args.get("mode")
         if mode is not None and mode not in MODES:
             return _tool_text(f"参数错误：mode 必须是 {MODES} 之一。", is_error=True)
+        effective_mode = mode or (kb.retrieval_mode if kb is not None else None)
 
         min_score = args.get("min_score")
         if min_score is None:
-            min_score = kb.min_score if (kb is not None and kb.min_score is not None) else self._settings.min_score
+            min_score = kb_cfg.min_score
         elif not isinstance(min_score, (int, float)) or isinstance(min_score, bool) or not (0 <= min_score <= 1):
             return _tool_text("参数错误：min_score 必须是 0~1 之间的数字。", is_error=True)
 
         try:
-            reranked, _ = retrieve_and_rerank(pipeline, query, top_k, mode, sources)
+            reranked, _ = retrieve_and_rerank(pipeline, query, top_k, effective_mode, sources)
         except UnknownSourceError as exc:
             return _tool_text(f"未知的书名：{exc.unknown}。可选书名：{exc.valid}", is_error=True)
         except RuntimeError as exc:

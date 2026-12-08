@@ -160,6 +160,7 @@ def build_tools(
     settings: Settings,
     kb_name: str | None = None,
     kb_description: str = "",
+    retrieval_mode: str | None = None,
 ) -> list:
     """用给定的检索流水线构建工具；流水线在服务运行期间不变，所以闭包捕获即可。"""
 
@@ -176,7 +177,7 @@ def build_tools(
             if unknown:  # 不抛异常：把可选项告诉模型，让它自己纠正
                 return f"未知的书名 {unknown}。可选的书名：{valid}。请改用其中的书名，或不传 sources 检索全部。"
         try:
-            reranked, _ = retrieve_and_rerank(pipeline, query, settings.rerank_k, None, names)
+            reranked, _ = retrieve_and_rerank(pipeline, query, settings.rerank_k, retrieval_mode, names)
         except UnknownSourceError as exc:  # 书目在校验后被删除的竞态
             return f"未知的书名 {exc.unknown}。可选的书名：{exc.valid}。"
         except Exception as exc:

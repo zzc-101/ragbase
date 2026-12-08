@@ -84,11 +84,19 @@ def _migration_4_knowledge_bases(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE INDEX idx_diagnose_reports_kb ON diagnose_reports (kb_id, created_at DESC)")
 
 
+def _migration_5_kb_retrieval_and_prompt(conn: sqlite3.Connection) -> None:
+    """库级检索参数（检索模式、精排返回数）与自定义对话系统提示词（NULL 表示沿用全局/默认模板）。"""
+    conn.execute("ALTER TABLE knowledge_bases ADD COLUMN retrieval_mode TEXT")
+    conn.execute("ALTER TABLE knowledge_bases ADD COLUMN rerank_k INTEGER")
+    conn.execute("ALTER TABLE knowledge_bases ADD COLUMN system_prompt TEXT")
+
+
 MIGRATIONS: list[Callable[[sqlite3.Connection], None]] = [
     _migration_1_meta,
     _migration_2_chat,
     _migration_3_diagnose,
     _migration_4_knowledge_bases,
+    _migration_5_kb_retrieval_and_prompt,
 ]
 
 

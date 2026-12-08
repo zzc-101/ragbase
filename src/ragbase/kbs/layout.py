@@ -33,17 +33,18 @@ def _uses_explicit_legacy_paths(base: Settings) -> bool:
 
 
 def kb_settings(base: Settings, kb: KnowledgeBase) -> Settings:
-    """构造指定知识库的 Settings 视图：路径全部指向 kbs/<kb.id>/，集合与阈值取库级配置。"""
+    """构造指定知识库的 Settings 视图：路径全部指向 kbs/<kb.id>/，集合与检索参数取库级覆盖（未设则继承全局）。"""
+    retrieval_updates = {
+        "collection": kb.collection,
+        "mode": kb.retrieval_mode if kb.retrieval_mode is not None else base.mode,
+        "rerank_k": kb.rerank_k if kb.rerank_k is not None else base.rerank_k,
+        "min_score": kb.min_score if kb.min_score is not None else base.min_score,
+        "context_min_score": (
+            kb.context_min_score if kb.context_min_score is not None else base.context_min_score
+        ),
+    }
     if kb.id == DEFAULT_KB_ID and _uses_explicit_legacy_paths(base):
-        return base.model_copy(
-            update={
-                "collection": kb.collection,
-                "min_score": kb.min_score if kb.min_score is not None else base.min_score,
-                "context_min_score": (
-                    kb.context_min_score if kb.context_min_score is not None else base.context_min_score
-                ),
-            }
-        )
+        return base.model_copy(update=retrieval_updates)
     home = kb_dir(base, kb.id)
     return base.model_copy(
         update={
@@ -53,11 +54,7 @@ def kb_settings(base: Settings, kb: KnowledgeBase) -> Settings:
             "meta_file": home / ".ingest_meta.json",
             "index_info_file": home / ".index_info.json",
             "cache_dir": home / ".bm25_cache",
-            "collection": kb.collection,
-            "min_score": kb.min_score if kb.min_score is not None else base.min_score,
-            "context_min_score": (
-                kb.context_min_score if kb.context_min_score is not None else base.context_min_score
-            ),
+            **retrieval_updates,
         }
     )
 

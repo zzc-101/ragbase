@@ -7,9 +7,10 @@ import {
   Copy,
   Expand,
   Loader2,
+  Save,
   Search,
 } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
 import { ScopePopover } from '@/components/chat/ScopePopover'
 import { KBManageHeader } from '@/components/kb/KBManageHeader'
@@ -29,6 +30,7 @@ import {
   createQuestion,
   getChunkNeighbors,
   searchKnowledge,
+  updateKnowledgeBase,
   type NeighborChunk,
   type RetrievalMode,
   type SearchChunk,
@@ -202,6 +204,24 @@ export function SearchPage() {
   const [lastQuery, setLastQuery] = useState('')
   const [result, setResult] = useState<SearchResponse | null>(null)
 
+  const bm25Unavailable = Boolean(health && !health.bm25_ready)
+  const effective = kb?.effective
+
+  // 切换知识库时清空上个库的测试结果与书目过滤
+  useEffect(() => {
+    setResult(null)
+    setSources([])
+    setMinScore('')
+  }, [kbId])
+
+  // 同步当前知识库生效的默认检索参数（不清空当前结果）
+  useEffect(() => {
+    if (!effective) return
+    const nextMode = bm25Unavailable && effective.retrieval_mode !== 'vector' ? 'vector' : effective.retrieval_mode
+    setMode(nextMode)
+    setTopK(String(effective.rerank_k))
+  }, [kbId, effective?.retrieval_mode, effective?.rerank_k, bm25Unavailable])
+
   // 存为评测题对话框
   const [saveOpen, setSaveOpen] = useState(false)
   const [saveQuestion, setSaveQuestion] = useState('')
@@ -257,8 +277,39 @@ export function SearchPage() {
     },
   })
 
+  const applyToKB = useMutation({
+    mutationFn: () => {
+      const parsedTopK = Math.min(20, Math.max(1, Math.round(Number(topK) || 5)))
+      const trimmedMin = minScore.trim()
+      const parsedMin = trimmedMin === '' ? undefined : Number(trimmedMin)
+      if (parsedMin !== undefined && (!Number.isFinite(parsedMin) || parsedMin < 0 || parsedMin > 1)) {
+        throw new Error('拒答阈值须在 0~1 之间')
+      }
+      return updateKnowledgeBase(kbId, {
+        retrieval_mode: mode,
+        rerank_k: parsedTopK,
+        ...(parsedMin !== undefined ? { min_score: parsedMin } : {}),
+      })
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.knowledgeBases })
+      setMinScore('')
+      toast.success(`已将当前检索参数保存为「${kb?.name ?? kbId}」的默认配置`)
+    },
+    onError: (error) => {
+      toast.error('保存参数失败', {
+        description: error instanceof Error ? error.message : undefined,
+      })
+    },
+  })
+
   const activeChunks = resultTab === 'candidates' && result?.candidates ? result.candidates : result?.chunks ?? []
-  const bm25Unavailable = health && !health.bm25_ready
+  const paramsChanged = Boolean(
+    effective &&
+      (mode !== effective.retrieval_mode ||
+        Number(topK) !== effective.rerank_k ||
+        (minScore.trim() !== '' && Number(minScore) !== effective.min_score)),
+  )
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -339,14 +390,14 @@ export function SearchPage() {
                 </label>
 
                 {/* 拒答阈值 */}
-                <label className="flex items-center gap-1.5" title="留空使用当前知识库或全局默认阈值；0 表示不拒答">
+                <label className="flex items-center gap-1.5" title="留空使用当前知识库生效阈值；0 表示不拒答">
                   <span className="text-muted-foreground">拒答阈值</span>
                   <Input
                     type="number"
                     step="0.05"
                     min={0}
                     max={1}
-                    placeholder={kb?.min_score != null ? String(kb.min_score) : '默认'}
+                    placeholder={effective ? String(effective.min_score) : '默认'}
                     value={minScore}
                     onChange={(e) => setMinScore(e.target.value)}
                     className="tabular h-8 w-20 rounded-lg text-center text-xs"
@@ -364,6 +415,20 @@ export function SearchPage() {
                   />
                   <span>含精排前候选</span>
                 </label>
+
+                {paramsChanged && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    className="ml-auto rounded-full"
+                    disabled={applyToKB.isPending}
+                    onClick={() => applyToKB.mutate()}
+                  >
+                    {applyToKB.isPending ? <Loader2 className="size-3.5 animate-spin" /> : <Save className="size-3.5" />}
+                    设为当前库默认
+                  </Button>
+                )}
               </div>
             </CardContent>
           </Card>

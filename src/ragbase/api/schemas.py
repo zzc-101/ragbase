@@ -338,6 +338,16 @@ class NeighborsResponse(BaseModel):
     chunks: list[NeighborChunk] = Field(description="按文档原始顺序排列的片段列表（含目标片段及其前后文）")
 
 
+class KBEffectiveConfig(BaseModel):
+    """知识库当前生效的检索参数（已合并库级覆盖与全局默认）以及默认对话提示词模板。"""
+
+    retrieval_mode: Mode
+    rerank_k: int
+    min_score: float
+    context_min_score: float
+    default_system_prompt: str
+
+
 class KnowledgeBaseInfo(BaseModel):
     id: str
     name: str
@@ -345,8 +355,12 @@ class KnowledgeBaseInfo(BaseModel):
     collection: str
     chunk_size: int
     chunk_overlap: int
+    retrieval_mode: Mode | None = None
+    rerank_k: int | None = None
     min_score: float | None = None
     context_min_score: float | None = None
+    system_prompt: str | None = None
+    effective: KBEffectiveConfig | None = None
     status: Literal["ready", "rebuilding", "error"]
     last_error: str | None = None
     chunk_count: int | None = Field(None, description="向量库当前片段数；未建索引为 0 或 null")
@@ -366,8 +380,11 @@ class KnowledgeBaseCreate(BaseModel):
     description: str = Field("", max_length=500, description="简介（会注入对话 Agent 系统提示词）")
     chunk_size: int = Field(500, ge=100, le=2000)
     chunk_overlap: int = Field(50, ge=0, le=1999)
+    retrieval_mode: Mode | None = Field(None, description="库级默认检索模式；留空继承全局配置")
+    rerank_k: int | None = Field(None, ge=1, le=20, description="库级精排返回片段数（1~20）；留空继承全局配置")
     min_score: float | None = Field(None, ge=0, le=1)
     context_min_score: float | None = Field(None, ge=0, le=1)
+    system_prompt: str | None = Field(None, max_length=4000, description="自定义对话系统提示词；留空按名称和简介自动生成")
 
 
 class KnowledgeBaseUpdate(BaseModel):
@@ -377,8 +394,11 @@ class KnowledgeBaseUpdate(BaseModel):
     description: str | None = Field(None, max_length=500)
     chunk_size: int | None = Field(None, ge=100, le=2000)
     chunk_overlap: int | None = Field(None, ge=0, le=1999)
+    retrieval_mode: Mode | None = Field(None, description="库级默认检索模式；传 null 恢复继承全局")
+    rerank_k: int | None = Field(None, ge=1, le=20, description="库级精排返回片段数（1~20）；传 null 恢复继承全局")
     min_score: float | None = Field(None, ge=0, le=1)
     context_min_score: float | None = Field(None, ge=0, le=1)
+    system_prompt: str | None = Field(None, max_length=4000, description="自定义对话系统提示词；传 null 或空串恢复默认模板")
 
 
 class KnowledgeBaseUpdateResponse(KnowledgeBaseInfo):

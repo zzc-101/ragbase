@@ -32,6 +32,10 @@ def _invoke_chat_factory(factory, pipeline: RAGPipeline, settings: Settings, db:
         kwargs["kb_name"] = kb.name
     if "kb_description" in params:
         kwargs["kb_description"] = kb.description
+    if "kb_system_prompt" in params:
+        kwargs["kb_system_prompt"] = kb.system_prompt
+    if "kb_retrieval_mode" in params:
+        kwargs["kb_retrieval_mode"] = kb.retrieval_mode
     return factory(pipeline, settings, **kwargs)
 
 
@@ -167,6 +171,8 @@ class KBRegistry:
                     kb_id=kb.id,
                     kb_name=kb.name,
                     kb_description=kb.description,
+                    kb_system_prompt=kb.system_prompt,
+                    kb_retrieval_mode=kb.retrieval_mode,
                 )
             self._chats[kb.id] = service
             return service

@@ -69,6 +69,7 @@ from ragbase.api.schemas import (
     ErrorResponse,
     HealthResponse,
     JobResponse,
+    KBEffectiveConfig,
     KnowledgeBaseCreate,
     KnowledgeBaseDeleteResponse,
     KnowledgeBaseInfo,
@@ -99,7 +100,13 @@ from ragbase.api.schemas import (
     to_citation,
     to_neighbor_chunk,
 )
-from ragbase.agent.service import ChatService, build_chat_service, delete_session_offline, read_session_history
+from ragbase.agent.service import (
+    ChatService,
+    build_chat_service,
+    delete_session_offline,
+    make_system_prompt,
+    read_session_history,
+)
 from ragbase.agent.store import ChatStore
 from ragbase.config import Settings, get_settings
 from ragbase.db import Database, open_database
@@ -462,6 +469,7 @@ def create_app(pipeline_factory=None, settings: Settings | None = None, ingest_f
 
     def _kb_info(request: Request, kb: KnowledgeBase) -> KnowledgeBaseInfo:
         registry: KBRegistry = request.app.state.registry
+        kb_cfg = registry.settings_for(kb)
         return KnowledgeBaseInfo(
             id=kb.id,
             name=kb.name,
@@ -469,8 +477,18 @@ def create_app(pipeline_factory=None, settings: Settings | None = None, ingest_f
             collection=kb.collection,
             chunk_size=kb.chunk_size,
             chunk_overlap=kb.chunk_overlap,
+            retrieval_mode=kb.retrieval_mode,
+            rerank_k=kb.rerank_k,
             min_score=kb.min_score,
             context_min_score=kb.context_min_score,
+            system_prompt=kb.system_prompt,
+            effective=KBEffectiveConfig(
+                retrieval_mode=kb_cfg.mode,
+                rerank_k=kb_cfg.rerank_k,
+                min_score=kb_cfg.min_score,
+                context_min_score=kb_cfg.context_min_score,
+                default_system_prompt=make_system_prompt(kb.name, kb.description),
+            ),
             status=kb.status,
             last_error=kb.last_error,
             chunk_count=registry.chunk_count(kb),
@@ -496,8 +514,11 @@ def create_app(pipeline_factory=None, settings: Settings | None = None, ingest_f
                 description=body.description,
                 chunk_size=body.chunk_size,
                 chunk_overlap=body.chunk_overlap,
+                retrieval_mode=body.retrieval_mode,
+                rerank_k=body.rerank_k,
                 min_score=body.min_score,
                 context_min_score=body.context_min_score,
+                system_prompt=body.system_prompt,
             )
         except KBValidationError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -523,10 +544,18 @@ def create_app(pipeline_factory=None, settings: Settings | None = None, ingest_f
                 description=body.description if "description" in fields_set else None,
                 chunk_size=body.chunk_size if "chunk_size" in fields_set else None,
                 chunk_overlap=body.chunk_overlap if "chunk_overlap" in fields_set else None,
+                retrieval_mode=body.retrieval_mode if "retrieval_mode" in fields_set else None,
+                rerank_k=body.rerank_k if "rerank_k" in fields_set else None,
                 min_score=body.min_score if "min_score" in fields_set else None,
                 context_min_score=body.context_min_score if "context_min_score" in fields_set else None,
+                system_prompt=body.system_prompt if "system_prompt" in fields_set else None,
+                clear_retrieval_mode=("retrieval_mode" in fields_set and body.retrieval_mode is None),
+                clear_rerank_k=("rerank_k" in fields_set and body.rerank_k is None),
                 clear_min_score=("min_score" in fields_set and body.min_score is None),
                 clear_context_min_score=("context_min_score" in fields_set and body.context_min_score is None),
+                clear_system_prompt=(
+                    "system_prompt" in fields_set and (body.system_prompt is None or not body.system_prompt.strip())
+                ),
             )
         except KBNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -682,12 +711,13 @@ def create_app(pipeline_factory=None, settings: Settings | None = None, ingest_f
         target_kb = _resolve_kb(request, kb)
         kb_cfg = request.app.state.registry.settings_for(target_kb)
         pipeline = _kb_pipeline(request, target_kb)
-        _check_mode(pipeline, body.mode, kb_cfg)
+        effective_mode = body.mode or target_kb.retrieval_mode
+        _check_mode(pipeline, effective_mode, kb_cfg)
         sources = _check_sources(pipeline, body.sources)
         min_score = kb_cfg.min_score if body.min_score is None else body.min_score
         start = time.perf_counter()
         reranked, candidates = retrieve_and_rerank(
-            pipeline, body.query, body.top_k or kb_cfg.rerank_k, body.mode, sources
+            pipeline, body.query, body.top_k or kb_cfg.rerank_k, effective_mode, sources
         )
         refused = should_refuse(reranked, min_score)
         top_score = reranked[0].metadata["rerank_score"] if reranked else None
@@ -711,7 +741,8 @@ def create_app(pipeline_factory=None, settings: Settings | None = None, ingest_f
         pipeline = _kb_pipeline(request, target_kb)
         if pipeline.answer_chain is None:
             raise HTTPException(status_code=503, detail=LLM_MISSING_MESSAGE)
-        _check_mode(pipeline, body.mode, kb_cfg)
+        effective_mode = body.mode or target_kb.retrieval_mode
+        _check_mode(pipeline, effective_mode, kb_cfg)
         sources = _check_sources(pipeline, body.sources)
         start = time.perf_counter()
         try:
@@ -723,7 +754,7 @@ def create_app(pipeline_factory=None, settings: Settings | None = None, ingest_f
                 context_min_score=(
                     kb_cfg.context_min_score if body.context_min_score is None else body.context_min_score
                 ),
-                mode=body.mode,
+                mode=effective_mode,
                 sources=sources,
             )
         except GenerationError as exc:

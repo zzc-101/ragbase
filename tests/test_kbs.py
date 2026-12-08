@@ -123,13 +123,22 @@ def test_migration_v3_to_v4():
         )
         conn.commit()
 
-        # 升级到最新（v4）
-        assert migrate(conn) == 4
-        assert migrate(conn) == 4  # 幂等
+        # 升级到最新（v5）
+        assert migrate(conn) == len(MIGRATIONS)
+        assert migrate(conn) == len(MIGRATIONS)  # 幂等
 
-        kbs = conn.execute("SELECT id, name, collection, chunk_size, chunk_overlap FROM knowledge_bases").fetchall()
+        kbs = conn.execute(
+            "SELECT id, name, collection, chunk_size, chunk_overlap, retrieval_mode, rerank_k, system_prompt FROM knowledge_bases"
+        ).fetchall()
         assert len(kbs) == 1 and dict(kbs[0]) == {
-            "id": "default", "name": "默认知识库", "collection": "rag", "chunk_size": 500, "chunk_overlap": 50,
+            "id": "default",
+            "name": "默认知识库",
+            "collection": "rag",
+            "chunk_size": 500,
+            "chunk_overlap": 50,
+            "retrieval_mode": None,
+            "rerank_k": None,
+            "system_prompt": None,
         }
         assert conn.execute("SELECT kb_id FROM chat_sessions WHERE session_id='s1'").fetchone()[0] == "default"
         assert conn.execute("SELECT kb_id FROM eval_questions WHERE id=1").fetchone()[0] == "default"
@@ -296,8 +305,149 @@ def test_multi_kb_end_to_end():
             api_module.collection_count = orig_count
 
 
+def test_kb_retrieval_params_and_custom_prompt():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        stores: dict[str, _MemStore] = {}
+        seen_modes: list[str | None] = []
+        seen_prompts: list[str] = []
+
+        class _SpyRetriever(HybridRetriever):
+            def invoke(self, question, mode=None, sources=None, timings=None):
+                seen_modes.append(mode)
+                return super().invoke(question, mode=mode, sources=sources, timings=timings)
+
+        def fake_pipeline_factory(kb_cfg: Settings) -> RAGPipeline:
+            key = str(kb_cfg.db_dir)
+            store = stores.setdefault(key, _MemStore(key))
+            emb = _FakeEmbeddings()
+            retriever = _SpyRetriever(store, emb, mode=kb_cfg.mode, build_bm25=True, cache_dir=kb_cfg.cache_dir)
+            return RAGPipeline(retriever=retriever, reranker=_FakeReranker(), answer_chain=None, embeddings=emb, device="cpu")
+
+        def fake_chat_factory(pipeline, kb_cfg, db=None, kb_id="default", kb_name=None, kb_description="", kb_system_prompt=None, kb_retrieval_mode=None):
+            from ragbase.agent.service import make_system_prompt
+
+            seen_prompts.append(make_system_prompt(kb_name, kb_description, custom_prompt=kb_system_prompt))
+            return object()
+
+        settings = Settings(
+            _env_file=None,
+            db_path=root / "ragbase.db",
+            kb_root=root / "kbs",
+            data_dir=root / "data",
+            db_dir=root / "chroma_db",
+            meta_file=root / ".ingest_meta.json",
+            cache_dir=root / ".bm25_cache",
+            mode="hybrid",
+            rerank_k=5,
+            min_score=0.7,
+            context_min_score=0.95,
+        )
+        app = create_app(
+            settings=settings,
+            pipeline_factory=fake_pipeline_factory,
+            chat_factory=fake_chat_factory,
+        )
+        orig_count = api_module.collection_count
+        api_module.collection_count = lambda cfg: stores[str(cfg.db_dir)].count() if str(cfg.db_dir) in stores else 0
+        try:
+            with TestClient(app) as client:
+                r = client.post(
+                    "/knowledge-bases",
+                    json={
+                        "id": "policy",
+                        "name": "合规制度库",
+                        "description": "公司内部规章制度",
+                        "retrieval_mode": "vector",
+                        "rerank_k": 2,
+                        "min_score": 0.98,
+                        "context_min_score": 0.99,
+                        "system_prompt": "你是合规顾问，请严格按条款作答。",
+                    },
+                )
+                assert r.status_code == 201, r.text
+                body = r.json()
+                assert body["retrieval_mode"] == "vector"
+                assert body["rerank_k"] == 2
+                assert body["min_score"] == 0.98
+                assert body["context_min_score"] == 0.99
+                assert body["system_prompt"] == "你是合规顾问，请严格按条款作答。"
+                assert body["effective"]["retrieval_mode"] == "vector"
+                assert body["effective"]["rerank_k"] == 2
+                assert body["effective"]["min_score"] == 0.98
+                assert "合规制度库" in body["effective"]["default_system_prompt"]
+
+                # 上传一份含多段的文档
+                up = client.post(
+                    "/documents?kb=policy",
+                    files={"file": ("rules.md", ("# 制度\n\n" + "规章条款内容说明。" * 80).encode("utf-8"), "text/markdown")},
+                )
+                assert up.status_code == 202, up.text
+                assert _wait_job(client, up.json()["job_id"])["status"] == "succeeded"
+
+                # /search 未传参数 -> 使用库级 vector / rerank_k=2 / min_score=0.98（假精排返回 0.95 -> refused=True）
+                seen_modes.clear()
+                sr = client.post("/search?kb=policy", json={"query": "规章条款"})
+                assert sr.status_code == 200, sr.text
+                sdata = sr.json()
+                assert seen_modes[-1] == "vector"
+                assert len(sdata["chunks"]) <= 2
+                assert sdata["refused"] is True
+
+                # 请求级参数仍可覆盖库级配置
+                sr2 = client.post("/search?kb=policy", json={"query": "规章条款", "mode": "hybrid", "min_score": 0.5})
+                assert sr2.status_code == 200
+                assert seen_modes[-1] == "hybrid"
+                assert sr2.json()["refused"] is False
+
+                # MCP search_knowledge 同样继承库级 min_score=0.98 -> refused=true
+                mcp_res = client.post(
+                    "/mcp",
+                    json={"jsonrpc": "2.0", "id": 10, "method": "tools/call", "params": {"name": "search_knowledge", "arguments": {"kb": "policy", "query": "规章条款"}}},
+                )
+                assert "refused=true" in mcp_res.json()["result"]["content"][0]["text"]
+
+                # 触发 get_chat 验证自定义系统提示词被传入
+                app.state.registry.get_chat(app.state.kb_store.require("policy"))
+                assert seen_prompts[-1] == "你是合规顾问，请严格按条款作答。"
+
+                # PATCH 清空所有库级覆盖（传 null） -> 恢复继承全局默认且 rebuild_required=False
+                cleared = client.patch(
+                    "/knowledge-bases/policy",
+                    json={
+                        "retrieval_mode": None,
+                        "rerank_k": None,
+                        "min_score": None,
+                        "context_min_score": None,
+                        "system_prompt": None,
+                    },
+                )
+                assert cleared.status_code == 200, cleared.text
+                cdata = cleared.json()
+                assert cdata["rebuild_required"] is False
+                assert cdata["retrieval_mode"] is None
+                assert cdata["rerank_k"] is None
+                assert cdata["min_score"] is None
+                assert cdata["context_min_score"] is None
+                assert cdata["system_prompt"] is None
+                assert cdata["effective"]["retrieval_mode"] == "hybrid"
+                assert cdata["effective"]["rerank_k"] == 5
+                assert cdata["effective"]["min_score"] == 0.7
+
+                # 清空后 /search 不再拒答（0.95 >= 0.7）
+                sr3 = client.post("/search?kb=policy", json={"query": "规章条款"})
+                assert sr3.status_code == 200 and sr3.json()["refused"] is False
+
+                # chat 已被 invalidate，再次 get_chat 恢复默认模板
+                app.state.registry.get_chat(app.state.kb_store.require("policy"))
+                assert "你是知识库「合规制度库」的问答助手" in seen_prompts[-1]
+        finally:
+            api_module.collection_count = orig_count
+
+
 if __name__ == "__main__":
     check("migration_v3_to_v4", test_migration_v3_to_v4)
     check("legacy_layout_migration", test_legacy_layout_migration)
     check("multi_kb_end_to_end", test_multi_kb_end_to_end)
+    check("kb_retrieval_params_and_custom_prompt", test_kb_retrieval_params_and_custom_prompt)
     print(f"共 {passed} 项测试通过")

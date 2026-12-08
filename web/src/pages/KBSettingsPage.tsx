@@ -1,5 +1,5 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { AlertTriangle, Eye, Loader2, RefreshCw, Save, Trash2 } from 'lucide-react'
+import { AlertTriangle, Eye, FileText, Loader2, RefreshCw, RotateCcw, Save, Trash2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
 import { KBManageHeader } from '@/components/kb/KBManageHeader'
@@ -30,8 +30,31 @@ import {
   previewChunks,
   updateKnowledgeBase,
   type ChunkPreviewResponse,
+  type RetrievalMode,
 } from '@/lib/api'
 import { displayBookName } from '@/lib/books'
+
+const MODE_LABELS: Record<RetrievalMode, string> = {
+  hybrid: '混合（向量 + BM25）',
+  vector: '纯向量',
+  bm25: '纯关键词（BM25）',
+}
+
+function parseOptionalInt(raw: string, min: number, max: number): { ok: true; value: number | null } | { ok: false } {
+  const trimmed = raw.trim()
+  if (!trimmed) return { ok: true, value: null }
+  const n = Number(trimmed)
+  if (!Number.isInteger(n) || n < min || n > max) return { ok: false }
+  return { ok: true, value: n }
+}
+
+function parseOptionalScore(raw: string): { ok: true; value: number | null } | { ok: false } {
+  const trimmed = raw.trim()
+  if (!trimmed) return { ok: true, value: null }
+  const n = Number(trimmed)
+  if (!Number.isFinite(n) || n < 0 || n > 1) return { ok: false }
+  return { ok: true, value: n }
+}
 
 export function KBSettingsPage() {
   const queryClient = useQueryClient()
@@ -39,15 +62,27 @@ export function KBSettingsPage() {
   const { data: documents } = useDocuments()
   const ingest = useIngestJob()
 
+  // 基本信息与切片参数
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
   const [chunkSize, setChunkSize] = useState('500')
   const [chunkOverlap, setChunkOverlap] = useState('50')
   const [needsRebuild, setNeedsRebuild] = useState(false)
 
+  // 库级检索参数（空串表示继承全局默认）
+  const [retrievalMode, setRetrievalMode] = useState<'' | RetrievalMode>('')
+  const [rerankK, setRerankK] = useState('')
+  const [minScore, setMinScore] = useState('')
+  const [contextMinScore, setContextMinScore] = useState('')
+
+  // 自定义对话系统提示词（空串表示使用默认模板）
+  const [systemPrompt, setSystemPrompt] = useState('')
+
+  // 切片预览
   const [previewDoc, setPreviewDoc] = useState('')
   const [previewResult, setPreviewResult] = useState<ChunkPreviewResponse | null>(null)
 
+  // 删除确认
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false)
   const [deleteConfirmText, setDeleteConfirmText] = useState('')
 
@@ -57,11 +92,16 @@ export function KBSettingsPage() {
     setDescription(kb.description)
     setChunkSize(String(kb.chunk_size))
     setChunkOverlap(String(kb.chunk_overlap))
+    setRetrievalMode(kb.retrieval_mode ?? '')
+    setRerankK(kb.rerank_k != null ? String(kb.rerank_k) : '')
+    setMinScore(kb.min_score != null ? String(kb.min_score) : '')
+    setContextMinScore(kb.context_min_score != null ? String(kb.context_min_score) : '')
+    setSystemPrompt(kb.system_prompt ?? '')
     setNeedsRebuild(false)
     setPreviewResult(null)
   }, [kb])
 
-  const save = useMutation({
+  const saveBasic = useMutation({
     mutationFn: () =>
       updateKnowledgeBase(kbId, {
         name: name.trim(),
@@ -77,11 +117,70 @@ export function KBSettingsPage() {
           description: '切片长度变化可能影响拒答阈值，重建后建议运行一次体检。',
         })
       } else {
-        toast.success('已保存知识库设置')
+        toast.success('已保存基本配置')
       }
     },
     onError: (error) => {
       toast.error('保存失败', { description: error instanceof ApiError ? error.message : '请检查输入' })
+    },
+  })
+
+  const parsedRerankK = parseOptionalInt(rerankK, 1, 20)
+  const parsedMinScore = parseOptionalScore(minScore)
+  const parsedContextMinScore = parseOptionalScore(contextMinScore)
+  const invalidRetrieval = !parsedRerankK.ok || !parsedMinScore.ok || !parsedContextMinScore.ok
+
+  const saveRetrieval = useMutation({
+    mutationFn: () => {
+      if (!parsedRerankK.ok || !parsedMinScore.ok || !parsedContextMinScore.ok) {
+        throw new Error('检索参数格式无效')
+      }
+      return updateKnowledgeBase(kbId, {
+        retrieval_mode: retrievalMode || null,
+        rerank_k: parsedRerankK.value,
+        min_score: parsedMinScore.value,
+        context_min_score: parsedContextMinScore.value,
+      })
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.knowledgeBases })
+      toast.success('已保存库级检索参数', { description: '新参数已立即生效，无需重建索引。' })
+    },
+    onError: (error) => {
+      toast.error('保存失败', { description: error instanceof ApiError ? error.message : '请检查参数范围' })
+    },
+  })
+
+  const resetRetrieval = useMutation({
+    mutationFn: () =>
+      updateKnowledgeBase(kbId, {
+        retrieval_mode: null,
+        rerank_k: null,
+        min_score: null,
+        context_min_score: null,
+      }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.knowledgeBases })
+      toast.success('已恢复继承全局检索参数')
+    },
+    onError: (error) => {
+      toast.error('重置失败', { description: error instanceof ApiError ? error.message : undefined })
+    },
+  })
+
+  const savePrompt = useMutation({
+    mutationFn: (value: string | null) =>
+      updateKnowledgeBase(kbId, {
+        system_prompt: value,
+      }),
+    onSuccess: (updated) => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.knowledgeBases })
+      toast.success(updated.system_prompt ? '已保存自定义系统提示词' : '已恢复默认系统提示词', {
+        description: '对话助手已刷新，下一轮对话立即生效。',
+      })
+    },
+    onError: (error) => {
+      toast.error('保存失败', { description: error instanceof ApiError ? error.message : undefined })
     },
   })
 
@@ -124,6 +223,10 @@ export function KBSettingsPage() {
     overlapNum < 0 ||
     overlapNum >= sizeNum
 
+  const hasRetrievalOverride = Boolean(
+    kb && (kb.retrieval_mode !== null || kb.rerank_k !== null || kb.min_score !== null || kb.context_min_score !== null),
+  )
+  const effective = kb?.effective
   const isLastKB = kbs.length <= 1
 
   return (
@@ -144,7 +247,7 @@ export function KBSettingsPage() {
           <div className="space-y-1">
             <h2 className="text-2xl font-semibold tracking-tight">{kb?.name ?? kbId}</h2>
             <p className="text-sm text-muted-foreground">
-              配置当前知识库的名称、对话简介与切片参数；修改切片参数后需手动重建索引才会生效。
+              配置当前知识库的基本信息、切片粒度、检索参数与对话系统提示词。检索参数和提示词保存后立即生效，切片参数改动需重建索引。
             </p>
           </div>
 
@@ -160,11 +263,11 @@ export function KBSettingsPage() {
 
           {ingest.job && <JobCard job={ingest.job} onDismiss={ingest.dismiss} />}
 
-          {/* 基本信息与切片参数 */}
+          {/* 1. 基本信息与切片参数 */}
           <Card className="rounded-2xl shadow-none">
             <CardHeader>
               <CardTitle className="text-base">基本配置与切片参数</CardTitle>
-              <CardDescription>简介会注入对话 Agent 的系统提示词；切片参数决定文档切分粒度。</CardDescription>
+              <CardDescription>名称与简介会用于默认系统提示词；切片参数决定文档入库时的切分粒度。</CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
               <div className="space-y-1.5">
@@ -223,10 +326,10 @@ export function KBSettingsPage() {
 
               <div className="flex flex-wrap items-center gap-2 pt-1">
                 <Button
-                  disabled={!name.trim() || invalidChunks || save.isPending}
-                  onClick={() => save.mutate()}
+                  disabled={!name.trim() || invalidChunks || saveBasic.isPending}
+                  onClick={() => saveBasic.mutate()}
                 >
-                  {save.isPending ? <Loader2 className="animate-spin" /> : <Save />}
+                  {saveBasic.isPending ? <Loader2 className="animate-spin" /> : <Save />}
                   保存配置
                 </Button>
                 <Button
@@ -247,7 +350,190 @@ export function KBSettingsPage() {
             </CardContent>
           </Card>
 
-          {/* 切片预览 */}
+          {/* 2. 库级检索参数 */}
+          <Card className="rounded-2xl shadow-none">
+            <CardHeader>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <CardTitle className="text-base">检索参数（库级覆盖）</CardTitle>
+                  <CardDescription className="mt-1">
+                    留空表示继承全局默认配置；保存后立即作用于当前库的对话、问答、命中测试与 MCP 检索，无需重建索引。
+                  </CardDescription>
+                </div>
+                <Badge variant={hasRetrievalOverride ? 'default' : 'secondary'} className="rounded-full font-normal">
+                  {hasRetrievalOverride ? '已启用库级覆盖' : '继承全局默认'}
+                </Badge>
+              </div>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <div className="grid gap-4 sm:grid-cols-2">
+                <div className="space-y-1.5">
+                  <label htmlFor="kb-retrieval-mode" className="text-sm font-medium">
+                    默认检索模式
+                  </label>
+                  <NativeSelect
+                    id="kb-retrieval-mode"
+                    value={retrievalMode}
+                    onChange={(e) => setRetrievalMode(e.target.value as '' | RetrievalMode)}
+                  >
+                    <option value="">
+                      继承全局{effective ? `（当前生效：${MODE_LABELS[effective.retrieval_mode]}）` : ''}
+                    </option>
+                    <option value="hybrid">{MODE_LABELS.hybrid}</option>
+                    <option value="vector">{MODE_LABELS.vector}</option>
+                    <option value="bm25">{MODE_LABELS.bm25}</option>
+                  </NativeSelect>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label htmlFor="kb-rerank-k" className="text-sm font-medium">
+                    精排返回条数（Top K，1~20）
+                  </label>
+                  <Input
+                    id="kb-rerank-k"
+                    type="number"
+                    min={1}
+                    max={20}
+                    placeholder={effective ? `当前生效：${effective.rerank_k}` : '留空继承全局'}
+                    value={rerankK}
+                    onChange={(e) => setRerankK(e.target.value)}
+                    className="tabular"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <label htmlFor="kb-min-score" className="text-sm font-medium">
+                    拒答阈值（min_score，0~1）
+                  </label>
+                  <Input
+                    id="kb-min-score"
+                    type="number"
+                    step="0.05"
+                    min={0}
+                    max={1}
+                    placeholder={effective ? `当前生效：${effective.min_score}` : '留空继承全局'}
+                    value={minScore}
+                    onChange={(e) => setMinScore(e.target.value)}
+                    className="tabular"
+                  />
+                  <p className="text-xs text-muted-foreground">
+                    最高精排得分低于该值直接拒答、不调大模型；设为 0 表示不按得分拒答。
+                  </p>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label htmlFor="kb-context-min-score" className="text-sm font-medium">
+                    上下文过滤阈值（context_min_score，0~1）
+                  </label>
+                  <Input
+                    id="kb-context-min-score"
+                    type="number"
+                    step="0.05"
+                    min={0}
+                    max={1}
+                    placeholder={effective ? `当前生效：${effective.context_min_score}` : '留空继承全局'}
+                    value={contextMinScore}
+                    onChange={(e) => setContextMinScore(e.target.value)}
+                    className="tabular"
+                  />
+                  <p className="text-xs text-muted-foreground">
+                    只把精排得分不低于该值的片段送给大模型（Top1 始终保留）；0 表示不过滤。
+                  </p>
+                </div>
+              </div>
+
+              {invalidRetrieval && (
+                <p className="text-xs text-destructive">
+                  请检查输入：Top K 须为 1~20 的整数，拒答阈值与上下文过滤阈值须在 0~1 之间。
+                </p>
+              )}
+
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <Button disabled={invalidRetrieval || saveRetrieval.isPending} onClick={() => saveRetrieval.mutate()}>
+                  {saveRetrieval.isPending ? <Loader2 className="animate-spin" /> : <Save />}
+                  保存检索参数
+                </Button>
+                <Button
+                  variant="outline"
+                  disabled={!hasRetrievalOverride || resetRetrieval.isPending}
+                  onClick={() => resetRetrieval.mutate()}
+                >
+                  {resetRetrieval.isPending ? <Loader2 className="animate-spin" /> : <RotateCcw />}
+                  恢复全局默认
+                </Button>
+              </div>
+            </CardContent>
+          </Card>
+
+          {/* 3. 自定义对话系统提示词 */}
+          <Card className="rounded-2xl shadow-none">
+            <CardHeader>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <CardTitle className="text-base">对话系统提示词（Custom Prompt）</CardTitle>
+                  <CardDescription className="mt-1">
+                    用于当前知识库的对话助手（/chat）；留空时按知识库名称和简介自动生成默认提示词。
+                  </CardDescription>
+                </div>
+                <Badge variant={kb?.system_prompt ? 'default' : 'secondary'} className="rounded-full font-normal">
+                  {kb?.system_prompt ? '已自定义' : '使用默认模板'}
+                </Badge>
+              </div>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              <Textarea
+                id="kb-system-prompt"
+                rows={8}
+                maxLength={4000}
+                value={systemPrompt}
+                onChange={(e) => setSystemPrompt(e.target.value)}
+                placeholder={effective?.default_system_prompt ?? '留空使用默认系统提示词…'}
+                className="font-mono text-xs leading-relaxed"
+              />
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+                <span>自定义时建议保留调用 search_knowledge 与 [n] 引用标注要求，可先填入默认模板再修改。</span>
+                <span className="tabular">{systemPrompt.length} / 4000</span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <Button
+                  disabled={savePrompt.isPending}
+                  onClick={() => savePrompt.mutate(systemPrompt.trim() || null)}
+                >
+                  {savePrompt.isPending ? <Loader2 className="animate-spin" /> : <Save />}
+                  保存提示词
+                </Button>
+                {effective?.default_system_prompt && (
+                  <Button
+                    variant="outline"
+                    type="button"
+                    onClick={() => setSystemPrompt(effective.default_system_prompt)}
+                  >
+                    <FileText />
+                    填入默认模板
+                  </Button>
+                )}
+                {(kb?.system_prompt || systemPrompt.trim()) && (
+                  <Button
+                    variant="outline"
+                    type="button"
+                    disabled={savePrompt.isPending}
+                    onClick={() => {
+                      setSystemPrompt('')
+                      if (kb?.system_prompt) {
+                        savePrompt.mutate(null)
+                      }
+                    }}
+                  >
+                    <RotateCcw />
+                    清空恢复默认
+                  </Button>
+                )}
+              </div>
+            </CardContent>
+          </Card>
+
+          {/* 4. 切片预览 */}
           <Card className="rounded-2xl shadow-none">
             <CardHeader>
               <CardTitle className="text-base">切片预览（只读）</CardTitle>
@@ -313,7 +599,7 @@ export function KBSettingsPage() {
             </CardContent>
           </Card>
 
-          {/* 危险区：删除知识库 */}
+          {/* 5. 危险区：删除知识库 */}
           <Card className="rounded-2xl border-destructive/30 shadow-none">
             <CardHeader>
               <CardTitle className="text-base text-destructive">删除知识库</CardTitle>

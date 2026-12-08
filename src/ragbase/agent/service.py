@@ -49,7 +49,13 @@ SYSTEM_PROMPT = """你是知识库问答助手，知识库收录了《系统架�
 6. 寒暄、问候、关于你自己的问题可以直接回答，不需要调用工具。
 7. 回答简洁，直接给结论和依据。"""
 
-def make_system_prompt(kb_name: str | None = None, kb_description: str = "") -> str:
+def make_system_prompt(
+    kb_name: str | None = None,
+    kb_description: str = "",
+    custom_prompt: str | None = None,
+) -> str:
+    if custom_prompt is not None and custom_prompt.strip():
+        return custom_prompt.strip()
     if not kb_name:
         return SYSTEM_PROMPT
     intro = f"你是知识库「{kb_name}」的问答助手。"
@@ -498,6 +504,8 @@ def build_chat_service(
     kb_id: str = "default",
     kb_name: str | None = None,
     kb_description: str = "",
+    kb_system_prompt: str | None = None,
+    kb_retrieval_mode: str | None = None,
 ) -> ChatService | None:
     """构建对话 Agent；大模型未配置返回 None。"""
     _warn_deprecated_settings(settings)
@@ -513,8 +521,14 @@ def build_chat_service(
         store = ChatStore(db)
     agent = create_agent(
         model=model,
-        tools=build_tools(pipeline, settings, kb_name=kb_name, kb_description=kb_description),
-        system_prompt=make_system_prompt(kb_name, kb_description),
+        tools=build_tools(
+            pipeline,
+            settings,
+            kb_name=kb_name,
+            kb_description=kb_description,
+            retrieval_mode=kb_retrieval_mode,
+        ),
+        system_prompt=make_system_prompt(kb_name, kb_description, custom_prompt=kb_system_prompt),
         middleware=[
             HistoryTrimMiddleware(settings.chat_history_turns),
             ToolCallLimitMiddleware(run_limit=settings.agent_max_tool_calls, exit_behavior="continue"),
