@@ -538,6 +538,109 @@ def test_a11_failed_provider_usage():
         assert job["usage"]["embedding_tokens"] is None, job
 
 
+@contextmanager
+def invalid_delete_volume(change_model=False):
+    with tempfile.TemporaryDirectory() as root, stub() as server:
+        config = settings(root, embedding_base_url=server.url, reranker_base_url=server.url)
+        with TestClient(create_app(config), headers=headers()) as c:
+            assert c.post(BASE, json=BODY).status_code == 201
+            wait(c, upload(c, "待删除内容"))
+            wait(c, upload(c, "历史文本", doc="doc_keep"))
+            wait(c, upload(c, "# 售后规则\n保留政策", rev=2, doc="doc_keep", name="手册.md"))
+        if change_model:
+            config = config.model_copy(update={"embedding_model": "replacement-model"})
+        else:
+            next(Path(root).glob("col_*/gen_*/signature.json")).unlink()
+        yield config
+
+
+def assert_survivor(c):
+    kb = c.get(KB).json()
+    assert (kb["status"], kb["doc_count"], kb["chunk_count"]) == ("ready", 1, 1), kb
+    assert c.get(DOC).status_code == c.get(DOC + "/chunks").status_code == 404
+    assert upload(c, rev=3).status_code == 409
+    path = KB + "/documents/doc_keep"
+    assert c.get(path).json()["active_revision"] == "rev#2"
+    result = retrieve(c, kb_ids=["kb_manual"], query="保留政策", debug=True).json()
+    items = c.get(path + "/chunks").json()["items"]
+    assert len(items) == len(result["chunks"]) == len(result["candidates"]) == 1
+    for hit in [items[0], result["chunks"][0], result["candidates"][0]]:
+        assert hit["chunk_id"] == items[0]["chunk_id"]
+        assert (hit["kb_id"], hit["doc_id"], hit["doc_name"]) == ("kb_manual", "doc_keep", "手册.md")
+        assert (hit["revision"], hit["heading_path"], hit["content"]) == ("rev#2", "售后规则", "# 售后规则\n保留政策")
+
+
+def delete_and_reopen(change_model):
+    with invalid_delete_volume(change_model) as config:
+        key = headers(key="remove-one")
+        with TestClient(create_app(config), headers=headers()) as c:
+            assert c.get(KB).json()["status"] == "error"
+            response = c.delete(DOC, headers=key)
+            assert response.status_code == 200, response.text
+            assert_survivor(c)
+            assert len(list(config.internal_root.glob("col_*/gen_*"))) == 1
+            assert len(list(config.internal_root.glob("col_*/job_*"))) == 1
+        with TestClient(create_app(config), headers=headers()) as c:
+            assert c.delete(DOC, headers=key).json() == {"deleted": True}
+            assert_survivor(c)
+            wait(c, c.post(KB + "/rebuild", json={}))
+            assert_survivor(c)
+            assert c.delete(KB).json()["deleted"]
+
+
+def test_invalid_delete_changed_model():
+    delete_and_reopen(True)
+
+
+def test_invalid_delete_missing_signature():
+    delete_and_reopen(False)
+
+
+def test_invalid_delete_live_signature():
+    with sandbox() as (c, _):
+        wait(c, upload(c))
+        wait(c, upload(c, "# 售后规则\n保留政策", rev=2, doc="doc_keep", name="手册.md"))
+        service = c.app.state.service
+        row = service.library("ws_a", "kb_manual")
+        (service.root / row["physical"] / row["generation"] / "signature.json").unlink()
+        response = c.delete(DOC)
+        assert response.status_code == 200, response.text
+        assert_survivor(c)
+        assert len(list(service.root.glob("col_*/gen_*"))) == 1
+
+
+def test_invalid_delete_retry():
+    with invalid_delete_volume() as config:
+        key = headers(key="recover")
+        with TestClient(create_app(config), headers=headers()) as c:
+            original = set(config.internal_root.glob("col_*/gen_*"))
+            with patch.object(c.app.state.service.index, "snapshot", side_effect=RuntimeError):
+                for _ in range(3):
+                    response = c.delete(DOC, headers=key)
+                    assert response.status_code == 503 and response.json()["error_key"] == "CLEANUP_FAILED"
+                    assert c.get(DOC).status_code == 404
+                    assert set(config.internal_root.glob("col_*/gen_*")) == original, "失败后遗留临时索引"
+        with TestClient(create_app(config), headers=headers()) as c:
+            assert c.get(DOC).status_code == 404
+            assert c.delete(DOC, headers=key).json() == {"deleted": True}
+            assert_survivor(c)
+
+
+def test_invalid_delete_whole_library():
+    with invalid_delete_volume(True) as config:
+        with TestClient(create_app(config), headers=headers()) as c:
+            with patch.object(c.app.state.service.index, "add", side_effect=RuntimeError):
+                assert c.delete(DOC).status_code == 503
+        key = headers(key="remove-all")
+        with TestClient(create_app(config), headers=headers()) as c:
+            result = c.delete(KB, headers=key)
+            assert result.status_code == 200, result.text
+            assert not list(config.internal_root.glob("col_*"))
+        with TestClient(create_app(config), headers=headers()) as c:
+            assert c.delete(KB, headers=key).json() == {"deleted": True}
+            assert c.get(KB).status_code == 404
+
+
 if __name__ == "__main__":
     tests = [fn for name, fn in globals().items() if name.startswith("test_")]
     for fn in tests:

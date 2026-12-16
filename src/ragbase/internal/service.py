@@ -13,7 +13,7 @@ from weakref import WeakValueDictionary
 from ragbase.config import db_file, project_home
 from ragbase.db import Database
 from ragbase.db.migrations import INTERNAL_MIGRATIONS
-from ragbase.internal.index import Index, ParseFailed, citation, preview
+from ragbase.internal.index import Index, ParseFailed, UnusableIndex, citation, preview
 from ragbase.models.api_client import ProviderError, measure_usage
 from ragbase.models.factory import provider_problems
 
@@ -314,6 +314,39 @@ class Service:
             except OSError:
                 logger.error("trace_id=%s job=%s result=CLEANUP_FAILED", job["trace"], job_id)
 
+    def _remaining_index(self, row, doc):
+        physical = row["physical"]
+        active = self.active(physical)
+        if physical not in self.invalid:
+            if not any(job["doc_id"] == doc for job in active):
+                return row["generation"], {}
+            try:
+                return self.index.build(row, active, {}, remove=doc)
+            except UnusableIndex:
+                # 运行期间旧代也可能失效，先移除复制到一半的新代。
+                self.collect(physical)
+
+        # 墓碑已提交，但旧代的任务仍标记为 active。只能从保留文档的生效修订重建。
+        remaining = [job for job in active if job["doc_id"] != doc]
+        if not remaining:
+            return None, {}
+        return self.index.build(row, remaining, slicing(row, {}))
+
+    def _remove_data(self, row, doc):
+        physical = row["physical"]
+        try:
+            generation, counts = self._remaining_index(row, doc) if doc else (None, {})
+            with self.db.transaction() as conn:
+                conn.execute("UPDATE libraries SET generation=? WHERE physical=?", (generation, physical))
+                conn.execute("UPDATE jobs SET active=0 WHERE physical=? AND (? IS NULL OR doc_id=?)",
+                             (physical, doc, doc))
+                conn.executemany("UPDATE jobs SET chunk_count=? WHERE job_id=?",
+                                 [(count, job) for job, count in counts.items()])
+            self.invalid.discard(physical)
+        finally:
+            # 按已提交指针回收，构建或事务失败时保留原代和恢复所需源文件。
+            self.collect(physical)
+
     def delete(self, identity, kb, doc=None):
         ws = identity[0]
         target = doc or "*"
@@ -325,7 +358,8 @@ class Service:
             if not row or (row["deleted"] and (doc or not row["cleaning"])):
                 raise Failure(404, "KB_NOT_FOUND")
             physical = row["physical"]
-            if row["cleaning"] and row["cleaning"] != target:
+            # 整库删除可接管文档清理，即使源文件或向量服务不可用。
+            if doc and row["cleaning"] and row["cleaning"] != target:
                 raise Failure(409, "KB_BUSY")
             if doc and not row["cleaning"]:
                 if not self.history(physical, doc):
@@ -340,24 +374,14 @@ class Service:
 
         # 墓碑先提交。即使清理进程中断，同一目标重试仍能继续。
         with self.writer(physical):
-            try:
-                row = self.db.query("SELECT * FROM libraries WHERE physical=?", (physical,))[0]
-                if row["cleaning"] == target:
-                    generation = None
-                    if doc:
-                        generation = row["generation"]
-                        active = self.active(physical)
-                        if any(r["doc_id"] == doc for r in active):
-                            generation, _ = self.index.build(row, active, {}, remove=doc)
-                    with self.db.transaction() as conn:
-                        conn.execute("UPDATE libraries SET generation=? WHERE physical=?", (generation, physical))
-                        conn.execute("UPDATE jobs SET active=0 WHERE physical=? AND (? IS NULL OR doc_id=?)",
-                                     (physical, doc, doc))
-                    self.collect(physical)
-                    if generation is None:
-                        self.invalid.discard(physical)
-            except Exception as exc:
-                raise Failure(503, "CLEANUP_FAILED") from exc
+            row = self.db.query("SELECT * FROM libraries WHERE physical=?", (physical,))[0]
+            if row["cleaning"] and row["cleaning"] != target:
+                raise Failure(409, "KB_BUSY")
+            if row["cleaning"] == target:
+                try:
+                    self._remove_data(row, doc)
+                except Exception as exc:
+                    raise Failure(503, "CLEANUP_FAILED") from exc
 
             def finish(conn):
                 conn.execute("UPDATE libraries SET cleaning=NULL WHERE physical=? AND cleaning=?", (physical, target))

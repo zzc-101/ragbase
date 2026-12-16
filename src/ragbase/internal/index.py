@@ -19,6 +19,10 @@ from ragbase.vectorstores import create_vector_store
 _PARSE = threading.Lock()
 
 
+class UnusableIndex(Exception):
+    """旧索引无法校验或读取，不能复制其中的向量。"""
+
+
 class ParseFailed(Exception):
     pass
 
@@ -70,10 +74,13 @@ class Index:
         if json.loads(path.read_text()) != current_signature(self.settings).to_dict():
             raise RuntimeError("向量模型已更改")
         store = self.store(physical, gen)
-        if store.count() != count:
+        try:
+            if store.count() != count:
+                raise RuntimeError("索引不完整")
+            return store
+        except Exception:
             store.close()
-            raise RuntimeError("索引不完整")
-        return store
+            raise
 
     def reader(self, library, count):
         """仅在 lock 内使用，避免持有已逐出的客户端。"""
@@ -128,6 +135,19 @@ class Index:
             store.upsert(["chunk_" + uuid4().hex for _ in batch], vectors, [t for t, _ in batch], metadata)
         return len(texts)
 
+    def _old_batches(self, library, count):
+        """只将旧代的读取异常标为不可复用，新代写入失败交由调用方处理。"""
+        try:
+            with self.lock:
+                old = self.checked(library, count)
+            try:
+                yield from batched(old.iter_all(with_vectors=True), 256)
+            finally:
+                with self.lock:
+                    old.close()
+        except Exception as exc:
+            raise UnusableIndex() from exc
+
     def build(self, library, active, params, *, ingest=None, remove=None):
         physical = library["physical"]
         gen = "gen_" + uuid4().hex
@@ -140,17 +160,11 @@ class Index:
                 skip = remove or ingest["doc_id"]
                 counts = {j["job_id"]: j["chunk_count"] for j in active if j["doc_id"] != skip}
                 if counts:
-                    with self.lock:
-                        old = self.checked(library, sum(j["chunk_count"] for j in active))
-                    try:
-                        for batch in batched(old.iter_all(with_vectors=True), 256):
-                            rows = [r for r in batch if r.metadata["source"] != skip]
-                            if rows:
-                                store.upsert([r.id for r in rows], [r.vector for r in rows],
-                                             [r.text for r in rows], [r.metadata for r in rows])
-                    finally:
-                        with self.lock:
-                            old.close()
+                    for batch in self._old_batches(library, sum(j["chunk_count"] for j in active)):
+                        rows = [r for r in batch if r.metadata["source"] != skip]
+                        if rows:
+                            store.upsert([r.id for r in rows], [r.vector for r in rows],
+                                         [r.text for r in rows], [r.metadata for r in rows])
                 active = [ingest] if ingest else []
             for job in active:
                 counts[job["job_id"]] = self.add(store, library, job, params)
