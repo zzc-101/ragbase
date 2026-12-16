@@ -81,6 +81,10 @@ class Service:
         self.index = Index(settings, root)
         self.pool = ThreadPoolExecutor(settings.internal_workers)
         self.readers = ThreadPoolExecutor(settings.internal_readers)
+        self.recall_pool = ThreadPoolExecutor(
+            max_workers=max(4, settings.internal_readers * 2),
+            thread_name_prefix="ragbase-recall",
+        )
         self.slots = threading.BoundedSemaphore(settings.internal_readers)
         if settings.db_url is not None:
             self.db = Database(
@@ -119,6 +123,7 @@ class Service:
 
     def close(self):
         self.readers.shutdown()
+        self.recall_pool.shutdown()
         self.pool.shutdown()
         self.index.close()
         self.db.close()

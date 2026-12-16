@@ -8,9 +8,8 @@
 import math
 from collections import OrderedDict
 
-from langchain_core.embeddings import Embeddings
-
 from ragbase.models.api_client import ApiClient, ProviderError
+from ragbase.types import EmbeddingsBase
 
 QUERY_CACHE_SIZE = 256
 
@@ -20,7 +19,7 @@ def _normalize(vector: list[float]) -> list[float]:
     return [x / norm for x in vector] if norm > 0 else vector
 
 
-class OpenAIEmbeddings(Embeddings):
+class OpenAIEmbeddings(EmbeddingsBase):
     def __init__(
         self,
         client: ApiClient,

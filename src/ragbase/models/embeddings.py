@@ -9,13 +9,13 @@ langchain 的 HuggingFaceEmbeddings 对 query/document 用同一套 encode_kwarg
 """
 from functools import lru_cache
 
-from langchain_core.embeddings import Embeddings
 from sentence_transformers import SentenceTransformer
 
 from ragbase.config import HALF_PRECISION_DEVICES, get_settings, resolve_device
+from ragbase.types import EmbeddingsBase
 
 
-class Qwen3Embeddings(Embeddings):
+class Qwen3Embeddings(EmbeddingsBase):
     def __init__(self, model_name: str | None = None, device: str | None = None):
         # model_name / device 为空时按配置解析（RAG_EMBEDDING_MODEL，默认 Qwen/Qwen3-Embedding-0.6B；RAG_DEVICE，默认 auto：mps > cuda > cpu）
         settings = get_settings()

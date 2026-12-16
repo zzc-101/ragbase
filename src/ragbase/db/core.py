@@ -23,6 +23,7 @@ from ragbase.db.migrations import (
 )
 from ragbase.db.postgres import (
     DatabaseIntegrityError,
+    PgConnectionPool,
     PgConnectionWrapper,
     connect_raw_postgres,
     is_postgres_url,
@@ -67,6 +68,7 @@ class Database:
         self.is_postgres = is_postgres_url(path)
         self.rowid_column = "seq" if self.is_postgres else "rowid"
 
+        self._pool: PgConnectionPool | None = None
         if self.is_postgres:
             self._memory = False
             self.dsn = str(path).strip()
@@ -77,18 +79,25 @@ class Database:
                 else (PG_INTERNAL_MIGRATIONS if migrations is INTERNAL_MIGRATIONS else PG_MIGRATIONS)
             )
             self._scope = scope or ("internal" if active_migrations is PG_INTERNAL_MIGRATIONS else "standalone")
+            self._pool = PgConnectionPool(
+                lambda: PgConnectionWrapper(connect_raw_postgres(self.dsn, schema=schema, autocommit=True)),
+                max_size=16,
+            )
+            self._conn = None
             try:
-                raw = connect_raw_postgres(self.dsn, schema=schema, autocommit=True)
-                self._conn = PgConnectionWrapper(raw)
+                with self._pool.acquire() as conn:
+                    try:
+                        version = migrate_postgres(conn, active_migrations, scope=self._scope)
+                    except Exception as exc:
+                        raise DatabaseError(self._describe("PostgreSQL 数据库迁移失败", exc)) from exc
+            except DatabaseError:
+                self._pool.close()
+                raise
             except Exception as exc:
+                self._pool.close()
                 raise DatabaseError(self._describe("无法连接 PostgreSQL 数据库", exc)) from exc
-            try:
-                version = migrate_postgres(self._conn, active_migrations, scope=self._scope)
-            except Exception as exc:
-                self._conn.close()
-                raise DatabaseError(self._describe("PostgreSQL 数据库迁移失败", exc)) from exc
             if version > len(active_migrations):
-                self._conn.close()
+                self._pool.close()
                 raise DatabaseError(
                     f"数据库 {self.path} 的版本（{version}）比当前程序支持的（{len(active_migrations)}）更新："
                     "请升级 ragbase，不要用旧版本打开新版本的数据库"
@@ -129,16 +138,29 @@ class Database:
     # ---------------------------------------------------------------- 读写
 
     def query(self, sql: str, params: tuple | dict = ()) -> list:
-        """执行一条语句并返回全部行（主连接，串行）。写入请用 transaction()。"""
+        """执行一条语句并返回全部行（PG 模式并发复用连接池，SQLite 串行）。写入请用 transaction()。"""
+        if self._pool is not None:
+            with self._pool.acquire() as conn:
+                return conn.execute(sql, params).fetchall()
         with self._lock:
             return self._conn.execute(sql, params).fetchall()
 
     @contextmanager
     def transaction(self) -> Iterator:
-        """写事务：SQLite 用 BEGIN IMMEDIATE，PostgreSQL 用 BEGIN；正常退出提交，异常回滚并原样抛出。"""
-        begin_sql = "BEGIN" if self.is_postgres else "BEGIN IMMEDIATE"
+        """写事务：SQLite 用 BEGIN IMMEDIATE（串行），PostgreSQL 用连接池并发 BEGIN；异常自动回滚。"""
+        if self._pool is not None:
+            with self._pool.acquire() as conn:
+                conn.execute("BEGIN")
+                try:
+                    yield conn
+                    conn.execute("COMMIT")
+                except BaseException:
+                    if conn.in_transaction:
+                        conn.execute("ROLLBACK")
+                    raise
+            return
         with self._lock:
-            self._conn.execute(begin_sql)
+            self._conn.execute("BEGIN IMMEDIATE")
             try:
                 yield self._conn
                 self._conn.execute("COMMIT")
@@ -161,9 +183,9 @@ class Database:
         )
 
     def schema_version(self) -> int:
-        if self.is_postgres:
-            with self._lock:
-                return current_version_postgres(self._conn, self._scope)
+        if self._pool is not None:
+            with self._pool.acquire() as conn:
+                return current_version_postgres(conn, self._scope)
         return self.query("PRAGMA user_version")[0][0]
 
     # ---------------------------------------------------------------- 其它连接与关闭
@@ -186,7 +208,10 @@ class Database:
         with self._lock:
             if not self._closed:
                 self._closed = True
-                self._conn.close()
+                if self._pool is not None:
+                    self._pool.close()
+                elif self._conn is not None:
+                    self._conn.close()
 
 
 def open_database(settings: Settings | None = None) -> Database:

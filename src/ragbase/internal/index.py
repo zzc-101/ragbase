@@ -1,14 +1,16 @@
 """不可变的库级索引代。支持引用计数并发读取、按需跳过 BM25、以及 pgvector 服务端零回传复制。"""
+import contextvars
 import json
 import shutil
 import threading
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass
 from itertools import batched
 from uuid import uuid4
 
-from langchain_core.documents import Document
+from ragbase.types import Document
 
 from ragbase.index_info import current_signature
 from ragbase.ingest.cleaner import clean_documents
@@ -202,8 +204,16 @@ class Index:
                 raise ParseFailed()
         except Exception as exc:
             raise ParseFailed() from exc
-        for batch in batched(zip(texts, metas), 64):
-            vectors = self.embeddings.embed_documents([embedding_input(t, m) for t, m in batch])
+        batches = [list(b) for b in batched(zip(texts, metas), 64)]
+        if len(batches) == 1:
+            batch_vectors = [self.embeddings.embed_documents([embedding_input(t, m) for t, m in batches[0]])]
+        else:
+            def _embed_one(batch):
+                return self.embeddings.embed_documents([embedding_input(t, m) for t, m in batch])
+            with ThreadPoolExecutor(max_workers=min(len(batches), 3), thread_name_prefix="ragbase-embed") as pool:
+                futures = [pool.submit(contextvars.copy_context().run, _embed_one, b) for b in batches]
+                batch_vectors = [f.result() for f in futures]
+        for batch, vectors in zip(batches, batch_vectors):
             metadata = [dict(source=job["doc_id"], fid=job["doc_id"], revision=job["revision"],
                              doc_name=job["doc_name"], kb_id=library["kb"], physical=library["physical"],
                              **{k: m[k] for k in ("chunk_index", "page", "heading_path") if k in m})

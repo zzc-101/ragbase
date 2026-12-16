@@ -5,7 +5,10 @@
 """
 from __future__ import annotations
 
+import queue
 import sqlite3
+import threading
+from contextlib import contextmanager
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
@@ -176,3 +179,82 @@ class PgConnectionWrapper:
 
     def close(self) -> None:
         self._conn.close()
+
+
+class PgConnectionPool:
+    """零外部依赖的线程安全 PostgreSQL 连接池（并发借还 + 自动剔除断连）。"""
+
+    def __init__(self, factory, *, max_size: int = 16):
+        self._factory = factory
+        self._max_size = max(1, max_size)
+        self._sem = threading.BoundedSemaphore(self._max_size)
+        self._idle: queue.LifoQueue = queue.LifoQueue()
+        self._lock = threading.Lock()
+        self._closed = False
+
+    @staticmethod
+    def _is_broken(conn) -> bool:
+        if getattr(conn, "closed", False) or getattr(conn, "broken", False):
+            return True
+        raw = getattr(conn, "_conn", None)
+        if raw is not None and (getattr(raw, "closed", False) or getattr(raw, "broken", False)):
+            return True
+        return False
+
+    @contextmanager
+    def acquire(self):
+        self._sem.acquire()
+        conn = None
+        discard = False
+        try:
+            while True:
+                try:
+                    candidate = self._idle.get_nowait()
+                except queue.Empty:
+                    break
+                if self._is_broken(candidate):
+                    try:
+                        candidate.close()
+                    except Exception:
+                        pass
+                    continue
+                conn = candidate
+                break
+            if conn is None:
+                with self._lock:
+                    if self._closed:
+                        raise RuntimeError("PostgreSQL 连接池已关闭")
+                conn = self._factory()
+            try:
+                yield conn
+            except BaseException:
+                if self._is_broken(conn):
+                    discard = True
+                raise
+        finally:
+            if conn is not None:
+                with self._lock:
+                    should_close = discard or self._closed or self._is_broken(conn)
+                    if not should_close:
+                        self._idle.put(conn)
+                if should_close:
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+            self._sem.release()
+
+    def close(self) -> None:
+        with self._lock:
+            self._closed = True
+            conns = []
+            while True:
+                try:
+                    conns.append(self._idle.get_nowait())
+                except queue.Empty:
+                    break
+        for conn in conns:
+            try:
+                conn.close()
+            except Exception:
+                pass

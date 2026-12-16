@@ -1,4 +1,4 @@
-"""多库召回。批量读取库状态、跨库共享单次查询向量、锁外并发召回、复用精排连接池。"""
+"""多库召回。批量读取库状态、跨库共享单次查询向量、多库并发锁外召回、复用精排连接池。"""
 import copy
 import json
 import time
@@ -47,14 +47,14 @@ def recall(service, request, rows):
         check(service, request, rows)
     active_map = service.active_many([row["physical"] for row in rows])
 
-    unique = {}
-    for row, mode in zip(rows, modes):
+    def _recall_one(row, mode):
         active = active_map.get(row["physical"], [])
         if not active and not row["generation"]:
-            continue
+            return []
         revisions = {j["doc_id"]: j["revision"] for j in active}
         total_chunks = sum(j["chunk_count"] for j in active)
         need_bm25 = mode != "vector"
+        items = []
         # acquire 只在获取/加载快照并增减引用计数时持锁，向量库查询和 BM25 召回在锁外并发执行。
         with index.acquire(row, total_chunks, need_bm25=need_bm25) as base_reader:
             reader = copy.copy(base_reader)
@@ -65,8 +65,22 @@ def recall(service, request, rows):
                         or revisions.get(m["source"]) != m["revision"]):
                     raise Failure(503, "INDEX_UNAVAILABLE")
                 key = (row["physical"], m["source"], m["revision"], m["chunk_id"])
-                unique[key] = dict(**citation(doc), score=m["rrf_score"], vec_rank=m["vec_rank"],
-                                   bm25_rank=m["bm25_rank"])
+                items.append((
+                    key,
+                    dict(**citation(doc), score=m["rrf_score"], vec_rank=m["vec_rank"], bm25_rank=m["bm25_rank"]),
+                ))
+        return items
+
+    unique = {}
+    if len(rows) <= 1:
+        for row, mode in zip(rows, modes):
+            for key, item in _recall_one(row, mode):
+                unique[key] = item
+    else:
+        futures = [service.recall_pool.submit(_recall_one, row, mode) for row, mode in zip(rows, modes)]
+        for future in futures:
+            for key, item in future.result():
+                unique[key] = item
     return list(unique.values())
 
 

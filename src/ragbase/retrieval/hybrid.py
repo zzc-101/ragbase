@@ -22,7 +22,7 @@ from pathlib import Path
 import bm25s
 import jieba
 import numpy as np
-from langchain_core.documents import Document
+from ragbase.types import Document
 
 from ragbase.config import get_settings, userdict_file
 from ragbase.ingest.common import bm25_input

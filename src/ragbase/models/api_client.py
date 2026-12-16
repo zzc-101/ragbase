@@ -3,6 +3,7 @@
 只依赖 httpx（不导入 torch 等），所以全云端配置启动时不会加载任何本地模型库。
 """
 import logging
+import threading
 import time
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -19,6 +20,7 @@ BODY_SNIPPET_CHARS = 200
 
 
 _usage = ContextVar("provider_usage", default=None)
+_usage_lock = threading.Lock()
 
 
 @contextmanager
@@ -69,34 +71,50 @@ class ApiClient:
         url = f"{self.base_url}/{path.lstrip('/')}"
         last = "未知错误"
         timed_out = False
+        usage = _usage.get()
         for attempt in range(self.max_retries + 1):
             if attempt:
                 time.sleep(BACKOFF_BASE * 2 ** (attempt - 1))
-            usage = _usage.get()
-            if usage is not None and self.label == "embedding":
-                # 仅收到该次用量才恢复累计值，超时或失败重试时无法推断已消耗量。
-                total = usage["embedding_tokens"]
-                usage["embedding_tokens"] = None
             if usage is not None and self.label == "rerank":
-                usage["rerank_requests"] += 1
+                with _usage_lock:
+                    usage["rerank_requests"] += 1
             try:
                 response = self._client.post(url, json=payload)
             except httpx.TimeoutException as exc:
+                if usage is not None and self.label == "embedding":
+                    with _usage_lock:
+                        usage["embedding_tokens"] = None
                 last, timed_out = f"请求超时（{type(exc).__name__}）", True
                 continue
             except httpx.TransportError as exc:
+                if usage is not None and self.label == "embedding":
+                    with _usage_lock:
+                        usage["embedding_tokens"] = None
                 last, timed_out = f"网络错误（{type(exc).__name__}）", False
                 continue
             timed_out = False
             if response.status_code in RETRY_STATUS and attempt < self.max_retries:
+                if usage is not None and self.label == "embedding":
+                    with _usage_lock:
+                        usage["embedding_tokens"] = None
                 last = f"HTTP {response.status_code}"
                 continue
-            data = self._parse(response, url, retried=attempt)
+            try:
+                data = self._parse(response, url, retried=attempt)
+            except ProviderError:
+                if usage is not None and self.label == "embedding":
+                    with _usage_lock:
+                        usage["embedding_tokens"] = None
+                raise
             if usage is not None and self.label == "embedding":
                 reported = data.get("usage")
                 tokens = reported.get("total_tokens", reported.get("prompt_tokens")) if isinstance(reported, dict) else None
-                if total is not None and type(tokens) is int and tokens >= 0:
-                    usage["embedding_tokens"] = total + tokens
+                with _usage_lock:
+                    if type(tokens) is int and tokens >= 0:
+                        if usage["embedding_tokens"] is not None:
+                            usage["embedding_tokens"] += tokens
+                    else:
+                        usage["embedding_tokens"] = None
             return data
         raise ProviderError(f"{self.label} 接口调用失败：{last}（已重试 {self.max_retries} 次，地址 {self.base_url}）", timeout=timed_out)
 

@@ -3,12 +3,12 @@ import re
 import unicodedata
 from dataclasses import dataclass
 
-from langchain_core.documents import Document
-from langchain_text_splitters import RecursiveCharacterTextSplitter
+from ragbase.types import Document
 
 
 DEFAULT_CHUNK_SIZE = 500
 DEFAULT_CHUNK_OVERLAP = 50
+DEFAULT_SEPARATORS = ("\n\n", "\n", "。", "！", "？", "，", " ", "")
 
 _CODE_FENCE_RE = re.compile(r"^\s*```([^\n`]*)")
 _TABLE_SEP_RE = re.compile(r"^\s*\|?(?:\s*:?-{3,}:?\s*\|)+\s*:?-{3,}:?\s*\|?\s*$")
@@ -24,6 +24,89 @@ class SplittingReport:
     duplicate_chunks_removed: int = 0
 
 
+class RecursiveCharacterTextSplitter:
+    """零依赖递归字符切分器（兼容 LangChain RecursiveCharacterTextSplitter 语义）。"""
+
+    def __init__(
+        self,
+        chunk_size: int = DEFAULT_CHUNK_SIZE,
+        chunk_overlap: int = DEFAULT_CHUNK_OVERLAP,
+        separators: list[str] | tuple[str, ...] = DEFAULT_SEPARATORS,
+    ):
+        if chunk_overlap >= chunk_size:
+            raise ValueError("chunk_overlap 必须小于 chunk_size")
+        self._chunk_size = chunk_size
+        self._chunk_overlap = chunk_overlap
+        self._separators = list(separators)
+
+    def _merge_splits(self, splits: list[str], separator: str) -> list[str]:
+        sep_len = len(separator)
+        docs: list[str] = []
+        current: list[str] = []
+        total = 0
+        for piece in splits:
+            piece_len = len(piece)
+            if current and total + piece_len + sep_len > self._chunk_size:
+                merged = separator.join(current).strip()
+                if merged:
+                    docs.append(merged)
+                while total > self._chunk_overlap or (
+                    current and total + piece_len + sep_len > self._chunk_size and total > 0
+                ):
+                    removed = current.pop(0)
+                    total -= len(removed) + (sep_len if current else 0)
+            if current:
+                total += sep_len
+            current.append(piece)
+            total += piece_len
+        if current:
+            merged = separator.join(current).strip()
+            if merged:
+                docs.append(merged)
+        return docs
+
+    def _split_text(self, text: str, separators: list[str]) -> list[str]:
+        if len(text) <= self._chunk_size:
+            stripped = text.strip()
+            return [stripped] if stripped else []
+
+        separator = separators[-1]
+        next_separators: list[str] = []
+        for idx, candidate in enumerate(separators):
+            if candidate == "" or candidate in text:
+                separator = candidate
+                next_separators = separators[idx + 1 :]
+                break
+
+        splits = [s for s in (list(text) if separator == "" else text.split(separator)) if s]
+        final_chunks: list[str] = []
+        good_splits: list[str] = []
+        for piece in splits:
+            if len(piece) <= self._chunk_size:
+                good_splits.append(piece)
+            else:
+                if good_splits:
+                    final_chunks.extend(self._merge_splits(good_splits, separator))
+                    good_splits = []
+                if not next_separators:
+                    final_chunks.append(piece)
+                else:
+                    final_chunks.extend(self._split_text(piece, next_separators))
+        if good_splits:
+            final_chunks.extend(self._merge_splits(good_splits, separator))
+        return final_chunks
+
+    def split_text(self, text: str) -> list[str]:
+        return self._split_text(text, self._separators)
+
+    def split_documents(self, documents: list[Document]) -> list[Document]:
+        result: list[Document] = []
+        for doc in documents:
+            for piece in self.split_text(doc.page_content):
+                result.append(Document(page_content=piece, metadata=dict(doc.metadata)))
+        return result
+
+
 def create_splitter(
     chunk_size: int = DEFAULT_CHUNK_SIZE,
     chunk_overlap: int = DEFAULT_CHUNK_OVERLAP,
@@ -34,7 +117,7 @@ def create_splitter(
     return RecursiveCharacterTextSplitter(
         chunk_size=chunk_size,
         chunk_overlap=chunk_overlap,
-        separators=["\n\n", "\n", "。", "！", "？", "，", " ", ""],
+        separators=list(DEFAULT_SEPARATORS),
     )
 
 

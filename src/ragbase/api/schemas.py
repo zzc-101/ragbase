@@ -2,8 +2,9 @@
 import os
 from typing import Any, Literal
 
-from langchain_core.documents import Document
 from pydantic import BaseModel, ConfigDict, Field
+
+from ragbase.types import Document
 
 Mode = Literal["vector", "bm25", "hybrid"]
 SESSION_ID_PATTERN = r"^[A-Za-z0-9_-]{1,64}$"  # 会话 ID：只接受安全字符（会进日志 / URL）

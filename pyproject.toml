@@ -9,8 +9,7 @@ description = "面向中文 PDF / Word / Markdown / 文本资料的本地 RAG �
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
-    # 极致轻量化核心底座（组件版配 pgvector 时无需 chromadb/onnxruntime/grpcio 等重包）
-    "langchain-text-splitters==1.1.2",
+    # 极致轻量化核心底座（零 langchain / chromadb / onnxruntime / grpcio 强依赖）
     "pymupdf==1.28.0",
     "docx2txt==0.9",
     "python-dotenv==1.2.2",

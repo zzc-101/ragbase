@@ -12,13 +12,13 @@ import logging
 import threading
 from collections.abc import Iterator, Sequence
 
-from ragbase.db.postgres import connect_raw_postgres, mask_dsn
+from ragbase.db.postgres import PgConnectionPool, connect_raw_postgres, mask_dsn
 from ragbase.vectorstores.base import ITER_BATCH_SIZE, Hit, Record, clean_metadata
 
 logger = logging.getLogger(__name__)
 
 _registry_lock = threading.Lock()
-_clients: dict[tuple[str, str | None], tuple[object, threading.RLock, bool]] = {}
+_pools: dict[tuple[str, str | None], tuple[PgConnectionPool, threading.Lock, list[bool]]] = {}
 
 
 def _format_vector(values: Sequence[float]) -> str:
@@ -84,41 +84,36 @@ def _ensure_schema_objects(conn) -> None:
         )
 
 
-def _acquire(url: str, schema: str | None) -> tuple[object, threading.RLock]:
+def _get_pool_entry(url: str, schema: str | None) -> tuple[PgConnectionPool, threading.Lock, list[bool]]:
     key = (url, schema)
     with _registry_lock:
-        entry = _clients.get(key)
+        entry = _pools.get(key)
         if entry is None:
-            conn = connect_raw_postgres(url, schema=schema, autocommit=True)
-            lock = threading.RLock()
-            _clients[key] = (conn, lock, False)
-            return conn, lock
-        return entry[0], entry[1]
+            pool = PgConnectionPool(lambda: connect_raw_postgres(url, schema=schema, autocommit=True), max_size=16)
+            entry = (pool, threading.Lock(), [False])
+            _pools[key] = entry
+        return entry
 
 
-def _ensure_ready(url: str, schema: str | None) -> tuple[object, threading.RLock]:
-    key = (url, schema)
-    conn, lock = _acquire(url, schema)
-    with lock:
-        with _registry_lock:
-            entry = _clients.get(key)
-            initialized = entry[2] if entry else False
-        if not initialized:
-            _ensure_schema_objects(conn)
-            with _registry_lock:
-                if key in _clients:
-                    _clients[key] = (conn, lock, True)
-    return conn, lock
+def _ensure_ready(url: str, schema: str | None) -> PgConnectionPool:
+    pool, init_lock, ready = _get_pool_entry(url, schema)
+    if ready[0]:
+        return pool
+    with init_lock:
+        if not ready[0]:
+            with pool.acquire() as conn:
+                _ensure_schema_objects(conn)
+            ready[0] = True
+    return pool
 
 
 def _release(url: str, schema: str | None) -> None:
     key = (url, schema)
     with _registry_lock:
-        entry = _clients.pop(key, None)
+        entry = _pools.pop(key, None)
     if entry is not None:
-        conn, lock, _ = entry
-        with lock:
-            conn.close()
+        pool, _, _ = entry
+        pool.close()
 
 
 class PgVectorStore:
@@ -133,8 +128,8 @@ class PgVectorStore:
         self.location = mask_dsn(self.url) + (f" (schema={schema})" if schema else "")
 
     def _call(self, func):
-        conn, lock = _ensure_ready(self.url, self.schema)
-        with lock:
+        pool = _ensure_ready(self.url, self.schema)
+        with pool.acquire() as conn:
             return func(conn)
 
     # ---- VectorStore ------------------------------------------------------------------------
@@ -383,9 +378,9 @@ class PgVectorStore:
     @classmethod
     def purge_prefix(cls, url: str, prefix: str, keep: str | None = None, schema: str | None = None) -> None:
         """删除以 prefix 开头的旧代集合（组件版原子发布回收旧代专用）。"""
-        conn, lock = _ensure_ready(url.strip(), schema)
+        pool = _ensure_ready(url.strip(), schema)
         pattern = prefix + "%"
-        with lock:
+        with pool.acquire() as conn:
             with conn.transaction():
                 with conn.cursor() as cur:
                     if keep:
@@ -407,6 +402,6 @@ class PgVectorStore:
             _release(url.strip(), schema)
             return
         with _registry_lock:
-            keys = list(_clients.keys())
+            keys = list(_pools.keys())
         for u, s in keys:
             _release(u, s)

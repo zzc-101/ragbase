@@ -338,6 +338,52 @@ def test_pgvector_store_protocol_and_purge():
         PgVectorStore.close_all()
 
 
+def test_pg_connection_pool():
+    from concurrent.futures import ThreadPoolExecutor
+    import time
+    from ragbase.db.postgres import PgConnectionPool
+
+    created = []
+    closed = []
+
+    class DummyConn:
+        def __init__(self, idx):
+            self.idx = idx
+            self.closed = False
+            self.broken = False
+
+        def close(self):
+            if not self.closed:
+                self.closed = True
+                closed.append(self.idx)
+
+    def make_conn():
+        c = DummyConn(len(created))
+        created.append(c)
+        return c
+
+    pool = PgConnectionPool(make_conn, max_size=3)
+
+    # 并发借用 6 次（max_size=3），验证连接复用且总数不超过 3
+    def worker(_):
+        with pool.acquire() as conn:
+            time.sleep(0.02)
+            return conn.idx
+
+    with ThreadPoolExecutor(6) as ex:
+        ids = list(ex.map(worker, range(6)))
+    assert len(created) <= 3 and len(ids) == 6
+
+    # 断连连接在归还时自动关闭并剔除，下次借用会新建健康连接
+    with pool.acquire() as conn:
+        broken_idx = conn.idx
+        conn.broken = True
+    assert broken_idx in closed
+
+    pool.close()
+    assert len(closed) == len(created)
+
+
 if __name__ == "__main__":
     tests = [fn for name, fn in globals().items() if name.startswith("test_")]
     for fn in tests:

@@ -3,7 +3,7 @@ import threading
 from datetime import datetime
 from pathlib import Path
 
-from langchain_core.documents import Document
+from ragbase.types import Document
 
 
 SUPPORTED_EXTS = {".pdf", ".docx", ".md", ".markdown", ".txt"}
