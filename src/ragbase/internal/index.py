@@ -1,8 +1,10 @@
-"""不可变的库级索引代。读取旧代只复制未修改文档的向量。"""
+"""不可变的库级索引代。支持引用计数并发读取、按需跳过 BM25、以及 pgvector 服务端零回传复制。"""
 import json
 import shutil
 import threading
 from collections import OrderedDict
+from contextlib import contextmanager
+from dataclasses import dataclass
 from itertools import batched
 from uuid import uuid4
 
@@ -12,7 +14,7 @@ from ragbase.index_info import current_signature
 from ragbase.ingest.cleaner import clean_documents
 from ragbase.ingest.common import embedding_input, prepare_file_chunks
 from ragbase.ingest.splitter import split_documents
-from ragbase.models.factory import create_embeddings
+from ragbase.models.factory import create_embeddings, create_reranker
 from ragbase.retrieval.hybrid import HybridRetriever
 from ragbase.vectorstores import create_vector_store
 
@@ -25,6 +27,14 @@ class UnusableIndex(Exception):
 
 class ParseFailed(Exception):
     pass
+
+
+@dataclass
+class _CachedReader:
+    reader: HybridRetriever
+    has_bm25: bool
+    refs: int = 0
+    evicted: bool = False
 
 
 def preview(text, params):
@@ -46,15 +56,33 @@ class Index:
         self.settings = settings
         self.root = root
         self.embeddings = create_embeddings(settings)
-        self.cache = OrderedDict()
-        # 本地快照的读取、逐出和指针切换互斥。模型网络请求在锁外。
+        # 复用同一个精排 HTTP 连接池，关闭跨请求内存缓存以保证线程安全与精确用量统计。
+        self.reranker = create_reranker(settings)
+        if hasattr(self.reranker, "_cache_enabled"):
+            self.reranker._cache_enabled = False
+        self.cache: OrderedDict[tuple[str, str], _CachedReader] = OrderedDict()
+        # 仅保护缓存字典、引用计数和指针切换；向量查询、BM25 召回与模型请求均在锁外并发执行。
         self.lock = threading.RLock()
 
     def close(self):
-        for reader in self.cache.values():
-            reader.store.close()
-        self.cache.clear()
+        with self.lock:
+            for entry in self.cache.values():
+                if entry.refs == 0:
+                    entry.reader.store.close()
+                else:
+                    entry.evicted = True
+            self.cache.clear()
         self.embeddings._client.close()
+        rerank_client = getattr(self.reranker, "_client", None)
+        if rerank_client is not None:
+            rerank_client.close()
+
+    def _evict_entry(self, entry: _CachedReader) -> None:
+        """在 self.lock 内调用：无在途读者时立即关闭，否则标记等待最后一位读者退出后关闭。"""
+        if entry.refs == 0:
+            entry.reader.store.close()
+        else:
+            entry.evicted = True
 
     def store(self, physical, gen):
         if self.settings.vector_store == "pgvector":
@@ -64,10 +92,19 @@ class Index:
         return create_vector_store(self.settings.model_copy(update={
             "collection": physical, "db_dir": directory / "vectors"}))
 
-    def snapshot(self, physical, gen, store, count):
-        reader = HybridRetriever(store, None, cache_dir=self.root / physical / gen / "bm25",
-                                 final_k=self.settings.retrieve_k, per_route_k=self.settings.per_route_k)
-        if reader.bm25_chunk_count != count or store.count() != count:
+    def snapshot(self, physical, gen, store, count, *, need_bm25: bool = True):
+        reader = HybridRetriever(
+            store,
+            None,
+            mode="hybrid" if need_bm25 else "vector",
+            build_bm25=need_bm25,
+            cache_dir=self.root / physical / gen / "bm25",
+            final_k=self.settings.retrieve_k,
+            per_route_k=self.settings.per_route_k,
+        )
+        if store.count() != count:
+            raise RuntimeError("索引不完整")
+        if need_bm25 and reader.bm25_chunk_count != count:
             raise RuntimeError("索引不完整")
         return reader
 
@@ -85,31 +122,56 @@ class Index:
             store.close()
             raise
 
-    def reader(self, library, count):
-        """仅在 lock 内使用，避免持有已逐出的客户端。"""
+    def _get_or_load_entry(self, library, count, *, need_bm25: bool = True) -> _CachedReader:
+        """必须在 self.lock 内调用。"""
         physical, gen = library["physical"], library["generation"]
-        key = physical, gen
-        if key not in self.cache:
+        key = (physical, gen)
+        existing = self.cache.get(key)
+        if existing is not None and need_bm25 and not existing.has_bm25:
+            # 之前以纯 vector 模式缓存，现在切换到 hybrid/bm25，按需升级构建 BM25。
+            self._evict_entry(self.cache.pop(key))
+            existing = None
+        if existing is None:
             store = self.checked(library, count)
             try:
-                self.cache[key] = self.snapshot(physical, gen, store, count)
+                reader = self.snapshot(physical, gen, store, count, need_bm25=need_bm25)
             except Exception:
                 store.close()
                 raise
+            existing = _CachedReader(reader=reader, has_bm25=need_bm25)
+            self.cache[key] = existing
             while len(self.cache) > self.settings.internal_cache:
-                self.cache.popitem(last=False)[1].store.close()
+                _, oldest = self.cache.popitem(last=False)
+                self._evict_entry(oldest)
         self.cache.move_to_end(key)
-        reader = self.cache[key]
-        if reader.store.count() != count:
+        if existing.reader.store.count() != count:
             raise RuntimeError("索引不完整")
-        return reader
+        return existing
+
+    @contextmanager
+    def acquire(self, library, count, *, need_bm25: bool = True):
+        """锁内借出只读快照并增加引用计数，锁外并发执行查询，退出时释放引用。"""
+        with self.lock:
+            entry = self._get_or_load_entry(library, count, need_bm25=need_bm25)
+            entry.refs += 1
+        try:
+            yield entry.reader
+        finally:
+            with self.lock:
+                entry.refs -= 1
+                if entry.evicted and entry.refs == 0:
+                    entry.reader.store.close()
+
+    def reader(self, library, count, *, need_bm25: bool = True):
+        """仅在 lock 内使用（保留用于兼容直接调用方）。"""
+        return self._get_or_load_entry(library, count, need_bm25=need_bm25).reader
 
     def purge(self, physical, keep, sources):
         directory = self.root / physical
         with self.lock:
             for key in list(self.cache):
                 if key[0] == physical and key[1] != keep:
-                    self.cache.pop(key).store.close()
+                    self._evict_entry(self.cache.pop(key))
         if self.settings.vector_store == "pgvector":
             from ragbase.vectorstores.pgvector import PgVectorStore
 
@@ -162,28 +224,42 @@ class Index:
         except Exception as exc:
             raise UnusableIndex() from exc
 
+    def _copy_old_generation(self, store, library, active, skip):
+        old_total = sum(j["chunk_count"] for j in active)
+        if self.settings.vector_store == "pgvector" and hasattr(store, "copy_from"):
+            try:
+                with self.lock:
+                    self.checked(library, old_total).close()
+            except Exception as exc:
+                raise UnusableIndex() from exc
+            store.copy_from(f"{library['physical']}:{library['generation']}", exclude_source=skip)
+            return
+        for batch in self._old_batches(library, old_total):
+            rows = [r for r in batch if r.metadata["source"] != skip]
+            if rows:
+                store.upsert([r.id for r in rows], [r.vector for r in rows],
+                             [r.text for r in rows], [r.metadata for r in rows])
+
     def build(self, library, active, params, *, ingest=None, remove=None):
         physical = library["physical"]
         gen = "gen_" + uuid4().hex
         directory = self.root / physical / gen
         directory.mkdir(parents=True)
         store = self.store(physical, gen)
+        mode = json.loads(library["config"]).get("retrieval_mode", "hybrid")
+        need_bm25 = mode != "vector"
         counts = {}
         try:
             if ingest is not None or remove is not None:
                 skip = remove or ingest["doc_id"]
                 counts = {j["job_id"]: j["chunk_count"] for j in active if j["doc_id"] != skip}
                 if counts:
-                    for batch in self._old_batches(library, sum(j["chunk_count"] for j in active)):
-                        rows = [r for r in batch if r.metadata["source"] != skip]
-                        if rows:
-                            store.upsert([r.id for r in rows], [r.vector for r in rows],
-                                         [r.text for r in rows], [r.metadata for r in rows])
+                    self._copy_old_generation(store, library, active, skip)
                 active = [ingest] if ingest else []
             for job in active:
                 counts[job["job_id"]] = self.add(store, library, job, params)
             if counts:
-                self.snapshot(physical, gen, store, sum(counts.values()))
+                self.snapshot(physical, gen, store, sum(counts.values()), need_bm25=need_bm25)
                 (directory / "signature.json").write_text(json.dumps(current_signature(self.settings).to_dict()))
             return gen if counts else None, counts
         finally:

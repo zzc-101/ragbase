@@ -126,6 +126,7 @@ class _FakePgCursor:
     def __init__(self, state):
         self.state = state
         self._rows = []
+        self.rowcount = 0
 
     def __enter__(self):
         return self
@@ -136,14 +137,35 @@ class _FakePgCursor:
     def execute(self, sql, params=None):
         s = " ".join(sql.split())
         self._rows = []
+        self.rowcount = 0
         if s.startswith("CREATE ") or s.startswith("SELECT 1 FROM pg_type"):
             return
         if "FROM ragbase_vector_collections WHERE collection = %s" in s and s.startswith("SELECT 1"):
             col = params[0]
             self._rows = [(1,)] if col in self.state["collections"] else []
+        elif s.startswith("SELECT dim FROM ragbase_vector_collections WHERE collection = %s"):
+            col = params[0]
+            self._rows = [(self.state["collections"][col],)] if col in self.state["collections"] else []
         elif s.startswith("INSERT INTO ragbase_vector_collections"):
             col, dim = params
             self.state["collections"][col] = dim
+        elif s.startswith("INSERT INTO ragbase_vectors") and "SELECT %s, id, embedding, document, metadata" in s:
+            dst = params[0]
+            src = params[1]
+            exclude = params[2] if len(params) > 2 else None
+            copied = 0
+            for (c, cid), rec in list(self.state["vectors"].items()):
+                if c != src:
+                    continue
+                if exclude is not None and rec["metadata"].get("source") == exclude:
+                    continue
+                self.state["vectors"][(dst, cid)] = {
+                    "embedding": list(rec["embedding"]),
+                    "document": rec["document"],
+                    "metadata": dict(rec["metadata"]),
+                }
+                copied += 1
+            self.rowcount = copied
         elif s.startswith("SELECT COUNT(*) FROM ragbase_vectors WHERE collection = %s"):
             col = params[0]
             self._rows = [(sum(1 for (c, _) in self.state["vectors"] if c == col),)]
@@ -297,14 +319,19 @@ def test_pgvector_store_protocol_and_purge():
         store.delete(["c2"])
         assert store.count() == 2
 
-        # 写入另一代并验证 purge_prefix 只保留最新代
+        # 服务端零回传复制并验证 exclude_source 过滤，再验证 purge_prefix 只保留最新代
         store_b = PgVectorStore(url=url, collection="col_1:gen_b", schema="ragbase")
+        copied = store_b.copy_from("col_1:gen_a", exclude_source="doc_x")
+        assert copied == 2 and store_b.count() == 2
+        store_c = PgVectorStore(url=url, collection="col_1:gen_c", schema="ragbase")
+        assert store_c.copy_from("col_1:gen_a", exclude_source="doc_a") == 0 and store_c.count() == 0
         store_b.upsert(["c9"], [[0.0, 1.0]], ["新版"], [{"source": "doc_c"}])
-        assert store_b.count() == 1
+        assert store_b.count() == 3
 
         PgVectorStore.purge_prefix(url, prefix="col_1:", keep="col_1:gen_b", schema="ragbase")
         assert not store.exists() and store.count() == 0
-        assert store_b.exists() and store_b.count() == 1
+        assert not store_c.exists() and store_c.count() == 0
+        assert store_b.exists() and store_b.count() == 3
 
         store_b.reset()
         assert not store_b.exists() and store_b.count() == 0

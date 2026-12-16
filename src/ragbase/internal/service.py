@@ -130,6 +130,20 @@ class Service:
             raise Failure(404, "KB_NOT_FOUND")
         return rows[0]
 
+    def libraries(self, ws, kb_ids):
+        """单次批量查询多个知识库，保持输入顺序；任一不存在或已删除抛 KB_NOT_FOUND。"""
+        if not kb_ids:
+            return []
+        placeholders = ",".join("?" for _ in kb_ids)
+        rows = self.db.query(
+            f"SELECT * FROM libraries WHERE ws=? AND deleted=0 AND kb IN ({placeholders})",
+            (ws, *kb_ids),
+        )
+        by_kb = {row["kb"]: row for row in rows}
+        if len(by_kb) != len(set(kb_ids)):
+            raise Failure(404, "KB_NOT_FOUND")
+        return [by_kb[kb] for kb in kb_ids]
+
     def describe(self, ws, kb):
         row = self.library(ws, kb)
         docs = self.active(row["physical"])
@@ -174,6 +188,22 @@ class Service:
     def active(self, physical):
         return self.db.query("SELECT * FROM jobs WHERE physical=? AND active=1", (physical,))
 
+    def active_many(self, physicals):
+        """批量读取多库生效任务的轻量字段，减少联合检索 SQL 往返。"""
+        unique = list(dict.fromkeys(physicals))
+        if not unique:
+            return {}
+        placeholders = ",".join("?" for _ in unique)
+        rows = self.db.query(
+            f"SELECT physical, doc_id, revision, chunk_count FROM jobs "
+            f"WHERE active=1 AND physical IN ({placeholders})",
+            tuple(unique),
+        )
+        grouped = {p: [] for p in unique}
+        for row in rows:
+            grouped[row["physical"]].append(row)
+        return grouped
+
     def collect(self, physical):
         row = self.db.query("SELECT * FROM libraries WHERE physical=?", (physical,))[0]
         sources = self.db.query(f"SELECT filename FROM jobs WHERE physical=? AND (active=1 OR {BUSY})",
@@ -211,17 +241,17 @@ class Service:
                                                "error_key", "error_reason")})
 
     def browse(self, ws, kb, doc, page, size):
-        with self.index.lock:
-            revision = self.document(ws, kb, doc)["active_revision"]
-            if revision is None:
-                return dict(revision=None, total=0, items=[])
-            library = self.library(ws, kb)
-            if library["cleaning"]:
-                raise Failure(409, "KB_BUSY")
-            if library["physical"] in self.invalid:
-                raise Failure(503, "INDEX_UNAVAILABLE")
-            count = sum(r["chunk_count"] for r in self.active(library["physical"]))
-            reader = self.index.reader(library, count)
+        revision = self.document(ws, kb, doc)["active_revision"]
+        if revision is None:
+            return dict(revision=None, total=0, items=[])
+        library = self.library(ws, kb)
+        if library["cleaning"]:
+            raise Failure(409, "KB_BUSY")
+        if library["physical"] in self.invalid:
+            raise Failure(503, "INDEX_UNAVAILABLE")
+        count = sum(r["chunk_count"] for r in self.active(library["physical"]))
+        need_bm25 = json.loads(library["config"]).get("retrieval_mode", "hybrid") != "vector"
+        with self.index.acquire(library, count, need_bm25=need_bm25) as reader:
             docs, total, _, _ = reader.list_document_chunks(doc, offset=(page - 1) * size, limit=size)
             return dict(revision=revision, total=total, items=[citation(d) for d in docs])
 

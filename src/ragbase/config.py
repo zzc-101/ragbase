@@ -472,7 +472,7 @@ class InternalSettings(Settings):
     internal_root: Path | None = None
     internal_workers: int = Field(1, ge=1)
     internal_queue: int = Field(16, ge=0)
-    internal_cache: int = Field(4, ge=1)
+    internal_cache: int = Field(8, ge=1)
     internal_timeout: float = Field(15, gt=0, lt=20)
     internal_readers: int = Field(4, ge=1)
 

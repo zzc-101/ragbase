@@ -324,6 +324,50 @@ class PgVectorStore:
             if len(rows) < batch_size:
                 return
 
+    def copy_from(self, source_collection: str, *, exclude_source: str | None = None) -> int:
+        """在 PostgreSQL 服务端直接复制旧代集合的向量到当前集合（零网络回传），返回复制条数。"""
+        def run(conn):
+            with conn.transaction():
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "SELECT dim FROM ragbase_vector_collections WHERE collection = %s",
+                        (source_collection,),
+                    )
+                    meta_row = cur.fetchone()
+                    if meta_row is None:
+                        return 0
+                    dim = int(meta_row[0])
+                    if exclude_source is not None:
+                        cur.execute(
+                            """
+                            INSERT INTO ragbase_vectors (collection, id, embedding, document, metadata)
+                            SELECT %s, id, embedding, document, metadata
+                            FROM ragbase_vectors
+                            WHERE collection = %s AND COALESCE(metadata->>'source', '') <> %s
+                            """,
+                            (self.collection_name, source_collection, exclude_source),
+                        )
+                    else:
+                        cur.execute(
+                            """
+                            INSERT INTO ragbase_vectors (collection, id, embedding, document, metadata)
+                            SELECT %s, id, embedding, document, metadata
+                            FROM ragbase_vectors
+                            WHERE collection = %s
+                            """,
+                            (self.collection_name, source_collection),
+                        )
+                    copied = cur.rowcount if cur.rowcount is not None and cur.rowcount >= 0 else 0
+                    if copied > 0:
+                        cur.execute(
+                            "INSERT INTO ragbase_vector_collections (collection, dim) VALUES (%s, %s) "
+                            "ON CONFLICT (collection) DO UPDATE SET dim = excluded.dim",
+                            (self.collection_name, dim),
+                        )
+                    return copied
+
+        return self._call(run)
+
     def reset(self) -> None:
         def run(conn):
             with conn.transaction():

@@ -12,9 +12,10 @@ CACHE_SIZE = 128  # 进程内缓存的 (问题, 候选集, top_k) 条数上限
 
 
 class ApiReranker:
-    def __init__(self, client: ApiClient, model: str):
+    def __init__(self, client: ApiClient, model: str, *, cache: bool = True):
         self._client = client
         self.model = model
+        self._cache_enabled = cache
         self._cache: dict[tuple[str, tuple[str, ...], int], tuple[tuple[int, float], ...]] = {}
 
     def rerank(self, query: str, documents: list[str], top_k: int = 5) -> list[int]:
@@ -26,6 +27,8 @@ class ApiReranker:
         if not documents:
             return []
         top_k = min(top_k, len(documents))
+        if not self._cache_enabled:
+            return self._request(query, documents, top_k)
         key = (query, tuple(documents), top_k)
         ranked = self._cache.get(key)
         if ranked is None:

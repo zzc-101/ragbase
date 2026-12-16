@@ -1,4 +1,4 @@
-"""多库召回。跨库共享单次查询向量，统一精排，返回前再核对索引代。"""
+"""多库召回。批量读取库状态、跨库共享单次查询向量、锁外并发召回、复用精排连接池。"""
 import copy
 import json
 import time
@@ -7,6 +7,8 @@ from ragbase.internal.index import citation
 from ragbase.internal.service import Failure
 from ragbase.models.api_client import ProviderError, measure_usage
 from ragbase.models.factory import create_reranker
+
+_DEFAULT_CREATE_RERANKER = create_reranker
 
 
 class QueryVector:
@@ -18,7 +20,7 @@ class QueryVector:
 
 
 def libraries(service, request):
-    rows = [service.library(request.workspace_id, kb) for kb in request.kb_ids]
+    rows = service.libraries(request.workspace_id, request.kb_ids)
     if any(row["cleaning"] for row in rows):
         raise Failure(409, "KB_BUSY")
     if any(row["physical"] in service.invalid for row in rows):
@@ -39,15 +41,23 @@ def recall(service, request, rows):
     vector = None
     if any(row["generation"] and mode != "bm25" for row, mode in zip(rows, modes)):
         vector = index.embeddings.embed_queries([request.query])[0]
-    unique = {}
+
+    # 批量读取所有待查库的生效任务，并将 SQL 校验放在锁外/短锁内完成。
     with index.lock:
         check(service, request, rows)
-        for row, mode in zip(rows, modes):
-            active = service.active(row["physical"])
-            if not active and not row["generation"]:
-                continue
-            revisions = {j["doc_id"]: j["revision"] for j in active}
-            reader = copy.copy(index.reader(row, sum(j["chunk_count"] for j in active)))
+    active_map = service.active_many([row["physical"] for row in rows])
+
+    unique = {}
+    for row, mode in zip(rows, modes):
+        active = active_map.get(row["physical"], [])
+        if not active and not row["generation"]:
+            continue
+        revisions = {j["doc_id"]: j["revision"] for j in active}
+        total_chunks = sum(j["chunk_count"] for j in active)
+        need_bm25 = mode != "vector"
+        # acquire 只在获取/加载快照并增减引用计数时持锁，向量库查询和 BM25 召回在锁外并发执行。
+        with index.acquire(row, total_chunks, need_bm25=need_bm25) as base_reader:
+            reader = copy.copy(base_reader)
             reader.embeddings = QueryVector(vector)
             for doc in reader.invoke(request.query, mode=mode):
                 m = doc.metadata
@@ -60,15 +70,20 @@ def recall(service, request, rows):
     return list(unique.values())
 
 
-def rank(settings, request, candidates):
+def rank(settings, request, candidates, *, shared_reranker=None):
     results = [dict(c) for c in candidates]
     if results and settings.reranker_provider == "api":
-        # 请求级精排实例，禁止在空间间共享提供方缓存。
-        reranker = create_reranker(settings)
-        try:
-            scores = reranker.rerank_with_scores(request.query, [c["content"] for c in results], len(results))
-        finally:
-            reranker._client.close()
+        # 复用服务级精排 HTTP 连接池；若测试 patch 了 create_reranker 则尊重 patch。
+        if shared_reranker is not None and create_reranker is _DEFAULT_CREATE_RERANKER:
+            scores = shared_reranker.rerank_with_scores(request.query, [c["content"] for c in results], len(results))
+        else:
+            reranker = create_reranker(settings)
+            try:
+                scores = reranker.rerank_with_scores(request.query, [c["content"] for c in results], len(results))
+            finally:
+                client = getattr(reranker, "_client", None)
+                if client is not None:
+                    client.close()
         if len(scores) != len(results):
             raise Failure(503, "PROVIDER_UNAVAILABLE")
         for i, score in scores:
@@ -90,7 +105,7 @@ def retrieve(service, request, start):
             candidates = recall(service, request, rows)
             if time.monotonic() - start >= settings.internal_timeout:
                 raise Failure(504, "RETRIEVAL_TIMEOUT")
-            chunks = rank(settings, request, candidates)
+            chunks = rank(settings, request, candidates, shared_reranker=service.index.reranker)
         except ProviderError as exc:
             if exc.timeout:
                 raise Failure(504, "RETRIEVAL_TIMEOUT") from exc

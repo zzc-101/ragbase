@@ -66,16 +66,19 @@ jobs:
           enable-cache: true
           cache-dependency-glob: uv.lock
 
-      - name: 仅安装核心依赖 + postgres（组件版）
+      - name: 仅安装极致轻量组件版（核心 + postgres，不含 chromadb）
         run: |
           uv sync --locked --no-dev --extra postgres
           uv pip check
 
-      - name: 运行内部服务测试与验收
+      - name: 运行 PostgreSQL/pgvector 单元测试（无 chromadb 环境）
+        run: uv run --locked --no-dev --extra postgres python tests/test_postgres_pgvector.py
+
+      - name: 叠加 chroma 运行组件版完整回归与验收
         run: |
-          uv run --locked --no-dev --extra postgres python tests/test_internal.py
-          uv run --locked --no-dev --extra postgres python tests/test_postgres_pgvector.py
-          uv run --locked --no-dev --extra postgres python scripts/verify_nexusflow.py
+          uv sync --locked --no-dev --extra postgres --extra chroma
+          uv run --locked --no-dev --extra postgres --extra chroma python tests/test_internal.py
+          uv run --locked --no-dev --extra postgres --extra chroma python scripts/verify_nexusflow.py
 
   web:
     # 前端只做类型检查 + 打包 + lint（不跑浏览器测试）；与后端测试互不依赖，并行执行

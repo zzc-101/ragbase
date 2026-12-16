@@ -9,9 +9,8 @@ description = "面向中文 PDF / Word / Markdown / 文本资料的本地 RAG �
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
-    # 核心底座（组件版 ragbase.internal 仅安装此集合，不含本地模型、Agent、评测和 Qdrant）
+    # 极致轻量化核心底座（组件版配 pgvector 时无需 chromadb/onnxruntime/grpcio 等重包）
     "langchain-text-splitters==1.1.2",
-    "chromadb==1.5.9",
     "pymupdf==1.28.0",
     "docx2txt==0.9",
     "python-dotenv==1.2.2",
@@ -25,6 +24,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+chroma = [
+    "chromadb==1.5.9",
+]
 local = [
     "sentence-transformers==5.6.1",
     "transformers==5.14.1",
@@ -46,7 +48,7 @@ postgres = [
     "pgvector>=0.3.6,<1",
 ]
 full = [
-    "ragbase[local,agent,eval,qdrant,postgres]",
+    "ragbase[chroma,local,agent,eval,qdrant,postgres]",
     "langgraph-checkpoint-postgres>=2.0.0,<4",
 ]
 

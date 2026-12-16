@@ -2889,7 +2889,6 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "bm25s" },
-    { name = "chromadb" },
     { name = "docx2txt" },
     { name = "fastapi" },
     { name = "httpx" },
@@ -2909,10 +2908,14 @@ agent = [
     { name = "langgraph" },
     { name = "langgraph-checkpoint-sqlite" },
 ]
+chroma = [
+    { name = "chromadb" },
+]
 eval = [
     { name = "ragas" },
 ]
 full = [
+    { name = "chromadb" },
     { name = "langchain" },
     { name = "langchain-openai" },
     { name = "langgraph" },
@@ -2940,7 +2943,7 @@ qdrant = [
 [package.metadata]
 requires-dist = [
     { name = "bm25s", specifier = "==0.3.13" },
-    { name = "chromadb", specifier = "==1.5.9" },
+    { name = "chromadb", marker = "extra == 'chroma'", specifier = "==1.5.9" },
     { name = "docx2txt", specifier = "==0.9" },
     { name = "fastapi", specifier = "==0.143.2" },
     { name = "httpx", specifier = "==0.28.1" },
@@ -2959,12 +2962,12 @@ requires-dist = [
     { name = "python-multipart", specifier = "==0.0.32" },
     { name = "qdrant-client", marker = "extra == 'qdrant'", specifier = "==1.19.1" },
     { name = "ragas", marker = "extra == 'eval'", specifier = "==0.4.3" },
-    { name = "ragbase", extras = ["local", "agent", "eval", "qdrant", "postgres"], marker = "extra == 'full'" },
+    { name = "ragbase", extras = ["chroma", "local", "agent", "eval", "qdrant", "postgres"], marker = "extra == 'full'" },
     { name = "sentence-transformers", marker = "extra == 'local'", specifier = "==5.6.1" },
     { name = "transformers", marker = "extra == 'local'", specifier = "==5.14.1" },
     { name = "uvicorn", extras = ["standard"], specifier = "==0.52.0" },
 ]
-provides-extras = ["local", "agent", "eval", "qdrant", "postgres", "full"]
+provides-extras = ["chroma", "local", "agent", "eval", "qdrant", "postgres", "full"]
 
 [[package]]
 name = "referencing"

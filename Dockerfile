@@ -26,11 +26,7 @@ WORKDIR /app
 
 # ---- 阶段 3：运行时公共底座 -----------------------------------------------------------------
 FROM python:3.12-slim AS runtime-base
-# libgomp1：onnxruntime（chromadb 依赖）在 slim 镜像上需要
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends libgomp1 \
-    && rm -rf /var/lib/apt/lists/* \
-    && useradd --create-home --uid 1000 ragbase
+RUN useradd --create-home --uid 1000 ragbase
 ENV PATH="/opt/venv/bin:$PATH" \
     PYTHONUNBUFFERED=1 \
     TOKENIZERS_PARALLELISM=false \
@@ -76,7 +72,11 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --locked --no-dev --extra full --no-editable
 
 FROM runtime-base AS full
-RUN mkdir -p /data /models \
+# libgomp1：仅完整版中的 chromadb/onnxruntime 需要
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libgomp1 \
+    && rm -rf /var/lib/apt/lists/* \
+    && mkdir -p /data /models \
     && chown ragbase:ragbase /data /models
 COPY --from=builder-full /opt/venv /opt/venv
 ENV RAG_HOME=/data \
