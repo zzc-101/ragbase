@@ -4,6 +4,8 @@
 """
 import logging
 import time
+from contextlib import contextmanager
+from contextvars import ContextVar
 
 import httpx
 
@@ -14,6 +16,20 @@ logger = logging.getLogger(__name__)
 RETRY_STATUS = {408, 409, 425, 429, 500, 502, 503, 504}
 BACKOFF_BASE = 0.5  # 第 n 次重试前等待 BACKOFF_BASE * 2**n 秒；测试里可改小
 BODY_SNIPPET_CHARS = 200
+
+
+_usage = ContextVar("provider_usage", default=None)
+
+
+@contextmanager
+def measure_usage():
+    """只在调用方指定的任务范围内统计。任意向量批次缺失用量则总数未知。"""
+    usage = {"embedding_tokens": 0, "rerank_requests": 0}
+    token = _usage.set(usage)
+    try:
+        yield usage
+    finally:
+        _usage.reset(token)
 
 
 class ProviderError(RuntimeError):
@@ -56,6 +72,13 @@ class ApiClient:
         for attempt in range(self.max_retries + 1):
             if attempt:
                 time.sleep(BACKOFF_BASE * 2 ** (attempt - 1))
+            usage = _usage.get()
+            if usage is not None and self.label == "embedding":
+                # 仅收到该次用量才恢复累计值，超时或失败重试时无法推断已消耗量。
+                total = usage["embedding_tokens"]
+                usage["embedding_tokens"] = None
+            if usage is not None and self.label == "rerank":
+                usage["rerank_requests"] += 1
             try:
                 response = self._client.post(url, json=payload)
             except httpx.TimeoutException as exc:
@@ -68,7 +91,13 @@ class ApiClient:
             if response.status_code in RETRY_STATUS and attempt < self.max_retries:
                 last = f"HTTP {response.status_code}"
                 continue
-            return self._parse(response, url, retried=attempt)
+            data = self._parse(response, url, retried=attempt)
+            if usage is not None and self.label == "embedding":
+                reported = data.get("usage")
+                tokens = reported.get("total_tokens", reported.get("prompt_tokens")) if isinstance(reported, dict) else None
+                if total is not None and type(tokens) is int and tokens >= 0:
+                    usage["embedding_tokens"] = total + tokens
+            return data
         raise ProviderError(f"{self.label} 接口调用失败：{last}（已重试 {self.max_retries} 次，地址 {self.base_url}）", timeout=timed_out)
 
     def _parse(self, response: httpx.Response, url: str, retried: int = 0) -> dict:

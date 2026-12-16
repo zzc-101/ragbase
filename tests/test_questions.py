@@ -323,15 +323,15 @@ def test_report_store_roundtrip_and_list_fields():
 
     loaded = store.get(first_id)
     assert loaded["id"] == first_id and loaded["origin"] == "cli"
-    assert {key: value for key, value in loaded.items() if key not in ("id", "origin")} == first  # 结构与 build_report 相同
+    assert {key: value for key, value in loaded.items() if key not in ("id", "origin")} == {**first, "kb_id": "default"}
     assert store.get(99) is None
 
     listing = store.list()
     assert [item["id"] for item in listing] == [2, 1]  # id 倒序
-    assert set(listing[1]) == {"id", "created_at", "origin", "mode", "question_count", "candidates_recall", "reranked_recall",
+    assert set(listing[1]) == {"id", "kb_id", "created_at", "origin", "mode", "question_count", "candidates_recall", "reranked_recall",
                                "refusal_rate", "total_ms_mean", "rerank_share_pct", "concurrent_chat_requests"}
     assert listing[1] == {
-        "id": 1, "created_at": "2026-10-20T10:00:00", "origin": "cli", "mode": "hybrid", "question_count": 2,
+        "id": 1, "kb_id": "default", "created_at": "2026-10-20T10:00:00", "origin": "cli", "mode": "hybrid", "question_count": 2,
         "candidates_recall": 0.9, "reranked_recall": 0.85, "refusal_rate": 0.1, "total_ms_mean": 123.4,
         "rerank_share_pct": 64.8, "concurrent_chat_requests": 3,
     }

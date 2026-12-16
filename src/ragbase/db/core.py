@@ -39,7 +39,7 @@ def _connect(target: str, memory: bool, **kwargs) -> sqlite3.Connection:
 
 
 class Database:
-    def __init__(self, path: Path | str):
+    def __init__(self, path: Path | str, *, migrations=MIGRATIONS):
         self._memory = str(path) == MEMORY
         self.path: Path | str = MEMORY if self._memory else Path(path)
         self._lock = threading.RLock()
@@ -50,17 +50,17 @@ class Database:
         except sqlite3.Error as exc:
             raise DatabaseError(self._describe("无法打开数据库", exc)) from exc
         try:
-            version = migrate(self._conn)
+            version = migrate(self._conn, migrations)
         except sqlite3.Error as exc:
             self._conn.close()
             raise DatabaseError(self._describe("数据库迁移失败", exc)) from exc
         except BaseException:
             self._conn.close()
             raise
-        if version > len(MIGRATIONS):
+        if version > len(migrations):
             self._conn.close()
             raise DatabaseError(
-                f"数据库 {self.path} 的版本（{version}）比当前程序支持的（{len(MIGRATIONS)}）更新：请升级 ragbase，不要用旧版本打开新版本的数据库"
+                f"数据库 {self.path} 的版本（{version}）比当前程序支持的（{len(migrations)}）更新：请升级 ragbase，不要用旧版本打开新版本的数据库"
             )
 
     def _describe(self, action: str, exc: Exception) -> str:

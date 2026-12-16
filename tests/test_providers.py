@@ -814,7 +814,8 @@ CLOUD_SCRIPT = textwrap.dedent(
 
     from ragbase.retrieval.pipeline import build_pipeline, retrieve_and_rerank
     from ragbase.models.api_reranker import ApiReranker
-    settings = Settings()
+    kb, settings = cli._resolve_cli_kb("default")
+    assert kb.id == "default" and settings.db_dir.is_dir()
     pipeline, llm = build_pipeline(settings=settings, build_bm25=True, mode="hybrid")
     assert pipeline.device == "cloud" and llm is None
     assert isinstance(pipeline.reranker, ApiReranker)

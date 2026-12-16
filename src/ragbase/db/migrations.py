@@ -127,7 +127,7 @@ def current_version(conn: sqlite3.Connection) -> int:
     return conn.execute("PRAGMA user_version").fetchone()[0]
 
 
-def migrate(conn: sqlite3.Connection) -> int:
+def migrate(conn: sqlite3.Connection, migrations=MIGRATIONS) -> int:
     """把数据库迁移到最新版本，返回迁移后的版本号。
 
     已经是最新（或更新，比如被新版本程序升级过）时什么也不做。多个进程同时启动时，靠 BEGIN IMMEDIATE 串行，
@@ -136,7 +136,7 @@ def migrate(conn: sqlite3.Connection) -> int:
     previous = conn.isolation_level
     conn.isolation_level = None  # 事务完全由本函数手动管理
     try:
-        for index, step in enumerate(MIGRATIONS):
+        for index, step in enumerate(migrations):
             if current_version(conn) > index:
                 continue  # 快速路径：这一步早就做过
             conn.execute("BEGIN IMMEDIATE")
@@ -154,3 +154,31 @@ def migrate(conn: sqlite3.Connection) -> int:
         return current_version(conn)
     finally:
         conn.isolation_level = previous
+
+
+def _internal_1_catalog(conn: sqlite3.Connection) -> None:
+    """独立数据库，绝不运行独立版的默认库初始化。"""
+    conn.execute("""CREATE TABLE libraries (
+        ws TEXT, kb TEXT, physical TEXT NOT NULL UNIQUE, original TEXT NOT NULL,
+        config TEXT NOT NULL, generation TEXT, deleted INTEGER DEFAULT 0,
+        PRIMARY KEY(ws,kb))""")
+    conn.execute("""CREATE TABLE requests (
+        ws TEXT, method TEXT, path TEXT, token TEXT, digest TEXT, result TEXT,
+        PRIMARY KEY(ws,method,path,token))""")
+
+
+def _internal_2_jobs(conn: sqlite3.Connection) -> None:
+    conn.execute("ALTER TABLE libraries ADD COLUMN cleaning TEXT")
+    conn.execute("""CREATE TABLE jobs (
+        job_id TEXT PRIMARY KEY, physical TEXT REFERENCES libraries(physical),
+        doc_id TEXT, revision TEXT, doc_name TEXT, filename TEXT, digest TEXT,
+        params TEXT, status TEXT, created_at TEXT, finished_at TEXT,
+        error_key TEXT DEFAULT '', error_reason TEXT DEFAULT '', trace TEXT,
+        active INTEGER DEFAULT 0, chunk_count INTEGER DEFAULT 0, usage TEXT)""")
+    conn.execute("CREATE INDEX by_document ON jobs(physical,doc_id,revision)")
+    conn.execute("CREATE INDEX by_status ON jobs(status,physical)")
+    conn.execute("CREATE UNIQUE INDEX one_active ON jobs(physical,doc_id) WHERE active=1")
+    conn.execute("CREATE TABLE removed (physical TEXT, doc_id TEXT, PRIMARY KEY(physical,doc_id))")
+
+
+INTERNAL_MIGRATIONS = [_internal_1_catalog, _internal_2_jobs]

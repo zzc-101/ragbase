@@ -427,3 +427,18 @@ curl -s -X POST http://127.0.0.1:8000/search -H 'Content-Type: application/json'
 ## 前端路由与静态资源
 
 `web/dist`（或随包的前端副本）存在时，API 服务在同一端口提供：`/assets/*`（带内容哈希，长缓存）和前端路由 `/`、`/library`、`/diagnose`、`/c/{session_id}`（返回 `index.html`）。这些路径不会遮住 `GET /documents`、`/chat/sessions`、`/health` 等 JSON 接口；`/diagnose` 只有 `GET` 是页面，`POST /diagnose` 仍是体检接口。目录是否存在在请求时检查，服务运行中重新构建前端立即生效；未构建时 `GET /` 返回提示“前端未构建”。
+
+## 独立版切片浏览和系统配置
+
+这些接口仅由独立版提供。托管服务使用单独的进程与数据卷，见[内部 API 与部署](nexusflow-internal.md)。
+
+| 接口 | 行为 |
+| --- | --- |
+| `GET /documents/{name}/chunks` | 按原文顺序浏览，支持 kb、q、heading、page、offset 和 limit，返回 total、filtered_total、toc、chunks |
+| `GET /system/config` | 返回模型列表、设备、向量库和检索默认值 |
+| `GET /llm-models` | 返回可用模型与默认模型 ID，密钥只返回提示 |
+| `POST /llm-models` | 创建自定义对话模型，成功返回 201 |
+| `PATCH /llm-models/{model_id}` | 更新模型，密钥留空保留原值 |
+| `POST /llm-models/{model_id}/default` | 选择默认模型，env 表示环境配置 |
+| `DELETE /llm-models/{model_id}` | 删除自定义模型 |
+| `POST /llm-models/{model_id}/test` | 发送最小对话请求测试连通性 |

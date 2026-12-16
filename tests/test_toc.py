@@ -99,7 +99,7 @@ def test_broken_pdf_returns_empty_instead_of_raising():
         assert pdf_page_headings(path) == []
 
 
-def test_prepare_file_chunks_attaches_heading_path_for_pdf_only():
+def test_prepare_file_chunks_attaches_heading_path_for_pdf_and_markdown():
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         pdf = root / "book.pdf"
@@ -122,7 +122,7 @@ def test_prepare_file_chunks_attaches_heading_path_for_pdf_only():
         note = root / "note.md"
         note.write_text("# 标题\n\n正文内容", encoding="utf-8")
         _, md_metadatas, _, _ = prepare_file_chunks(note)
-        assert all("heading_path" not in metadata for metadata in md_metadatas)  # 非 PDF 暂无章节
+        assert [m.get("heading_path") for m in md_metadatas] == ["标题"]
         assert embedding_input("正文", {}) == "正文" and bm25_input("正文", {"heading_path": ""}) == "正文"
 
 

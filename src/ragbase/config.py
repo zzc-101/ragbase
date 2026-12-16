@@ -434,3 +434,20 @@ def resolve_device(device: str = "auto") -> str:
     if torch.cuda.is_available():
         return "cuda"
     return "cpu"
+
+
+class InternalSettings(Settings):
+    """托管进程专用配置。禁止自动加载独立版密钥。"""
+
+    internal_enabled: bool = False
+    internal_token: SecretStr | None = None
+    internal_root: Path | None = None
+    internal_workers: int = Field(1, ge=1)
+    internal_queue: int = Field(16, ge=0)
+    internal_cache: int = Field(4, ge=1)
+    internal_timeout: float = Field(15, gt=0, lt=20)
+    internal_readers: int = Field(4, ge=1)
+
+    def __init__(self, **values):
+        values.setdefault("_env_file", None)
+        super().__init__(**values)
