@@ -57,6 +57,9 @@ class Index:
         self.embeddings._client.close()
 
     def store(self, physical, gen):
+        if self.settings.vector_store == "pgvector":
+            return create_vector_store(self.settings.model_copy(update={
+                "collection": f"{physical}:{gen}"}))
         directory = self.root / physical / gen
         return create_vector_store(self.settings.model_copy(update={
             "collection": physical, "db_dir": directory / "vectors"}))
@@ -107,6 +110,17 @@ class Index:
             for key in list(self.cache):
                 if key[0] == physical and key[1] != keep:
                     self.cache.pop(key).store.close()
+        if self.settings.vector_store == "pgvector":
+            from ragbase.vectorstores.pgvector import PgVectorStore
+
+            url = self.settings.effective_pgvector_url()
+            if url:
+                PgVectorStore.purge_prefix(
+                    url,
+                    prefix=f"{physical}:",
+                    keep=f"{physical}:{keep}" if keep else None,
+                    schema=self.settings.effective_pgvector_schema(),
+                )
         if directory.exists():
             for path in directory.iterdir():
                 if path.name != keep and path.name not in sources:

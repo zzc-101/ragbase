@@ -41,8 +41,13 @@ eval = [
 qdrant = [
     "qdrant-client==1.19.1",
 ]
+postgres = [
+    "psycopg[binary]>=3.2.0,<4",
+    "pgvector>=0.3.6,<1",
+]
 full = [
-    "ragbase[local,agent,eval,qdrant]",
+    "ragbase[local,agent,eval,qdrant,postgres]",
+    "langgraph-checkpoint-postgres>=2.0.0,<4",
 ]
 
 [project.scripts]

@@ -220,6 +220,8 @@ def check_knowledge(settings: Settings) -> list[Check]:
             hint = "检查 Qdrant 服务是否已启动、RAG_QDRANT_URL 是否正确"
         elif backend == "qdrant":
             hint = "若 ragbase serve / ingest 正在运行，请先停止（嵌入式 Qdrant 同一目录只允许一个进程访问）"
+        elif backend == "pgvector":
+            hint = "检查 PostgreSQL 服务连通性、pgvector 扩展是否已安装以及 RAG_PGVECTOR_URL / RAG_DB_URL"
         else:
             hint = "检查目录权限与磁盘空间；若目录是别的版本创建的，可备份后删除重建"
         return [Check(FAIL, f"向量库（{backend}，{store.location}）无法访问：{type(exc).__name__}: {exc}", hint)]
@@ -229,7 +231,7 @@ def check_knowledge(settings: Settings) -> list[Check]:
         except Exception:
             pass
 
-    reach = "可连接" if backend == "qdrant" and settings.qdrant_url else "可访问"
+    reach = "可连接" if (backend == "pgvector" or (backend == "qdrant" and settings.qdrant_url)) else "可访问"
     docs = _count_documents(settings)
     if count:
         results = [Check(OK, f"向量库：{backend}（{store.location}）{reach}，共 {count} 个片段")]
@@ -314,11 +316,28 @@ def _nearest_existing_dir(path: Path) -> Path | None:
 
 
 def check_database(settings: Settings) -> list[Check]:
-    """内置 SQLite 数据库：能打开、表结构版本是最新。只读探测——不创建文件、不迁移（建库与升级在 ragbase serve 启动时自动完成）。"""
+    """关系数据库检查：配置 RAG_DB_URL 时探测 PostgreSQL 连通性；否则只读探测本地 SQLite。"""
     import sqlite3
     from urllib.parse import quote
 
-    from ragbase.db import MIGRATIONS
+    from ragbase.db import MIGRATIONS, mask_dsn
+
+    if settings.db_url is not None:
+        dsn = settings.db_url.get_secret_value()
+        masked = mask_dsn(dsn)
+        try:
+            from ragbase.db.postgres import connect_raw_postgres
+
+            conn = connect_raw_postgres(dsn, schema=settings.db_schema, autocommit=True)
+            try:
+                with conn.cursor() as cur:
+                    cur.execute("SELECT 1")
+            finally:
+                conn.close()
+        except Exception as exc:
+            return [Check(FAIL, f"PostgreSQL 数据库无法连接：{masked}（{exc}）", "检查 RAG_DB_URL、RAG_DB_SCHEMA 及网络连通性")]
+        schema_note = f"（schema={settings.db_schema}）" if settings.db_schema else ""
+        return [Check(OK, f"PostgreSQL 数据库可连接：{masked}{schema_note}")]
 
     path = db_file(settings)
     latest = len(MIGRATIONS)

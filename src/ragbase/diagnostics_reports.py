@@ -46,14 +46,14 @@ class ReportStore:
             cursor = conn.execute(
                 "INSERT INTO diagnose_reports "
                 "(kb_id, created_at, origin, mode, question_count, params, summary, recommendations, records, extra) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
                 (
                     kb_id, report["generated_at"], origin, report["params"]["mode"], report["summary"]["questions"]["measured"],
                     _dumps(report["params"]), _dumps(report["summary"]), _dumps(report["recommendations"]),
                     _dumps(report["questions"]), _dumps(extra),
                 ),
             )
-            return cursor.lastrowid
+            return int(cursor.fetchone()[0])
 
     def list(self, kb_id: str | None = None) -> list[dict]:
         """报告列表（不含逐题记录），按 id 倒序；每项带几个关键数字，没有对应数据时为 None。"""

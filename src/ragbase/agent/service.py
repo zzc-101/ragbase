@@ -245,22 +245,46 @@ def render_history(messages, registry: CitationRegistry) -> list[dict]:
     return result
 
 
-def prune_checkpoints(checkpointer, thread_id: str) -> None:
-    """只保留这个 thread 最新的 checkpoint，删掉更早的及其 writes（避免无限保留会话时库随轮数膨胀）。
+def _open_checkpointer(db: Database):
+    """按数据库后端创建对应的 LangGraph checkpointer（SQLite -> SqliteSaver；PostgreSQL -> PostgresSaver）。"""
+    if db.is_postgres:
+        try:
+            from langgraph.checkpoint.postgres import PostgresSaver
+        except ImportError as exc:
+            raise RuntimeError(
+                "使用 PostgreSQL 对话持久化需要安装 langgraph-checkpoint-postgres（uv sync --extra full）"
+            ) from exc
+        return PostgresSaver(db.new_connection())
+    return SqliteSaver(db.new_connection())
 
-    默认的消息状态每个 checkpoint 都存完整的 channel_values，所以只留最新的一个不会丢任何消息。
-    langgraph-checkpoint-sqlite 3.1.1 的 SqliteSaver 没有实现 prune / delete_for_runs（基类直接抛 NotImplementedError），所以直接对它的表执行 SQL；
-    InMemorySaver 同样没有实现，内存模式（会话本来就随进程消失）跳过。
-    """
-    if not isinstance(checkpointer, SqliteSaver):
-        return
+
+def _close_checkpointer(checkpointer) -> None:
+    conn = getattr(checkpointer, "conn", None)
+    if conn is not None and hasattr(conn, "close"):
+        conn.close()
+
+
+def prune_checkpoints(checkpointer, thread_id: str) -> None:
+    """只保留这个 thread 最新的 checkpoint，删掉更早的及其 writes（避免无限保留会话时库随轮数膨胀）。"""
     latest = (
         "(SELECT MAX(latest.checkpoint_id) FROM checkpoints AS latest "
         "WHERE latest.thread_id = {t}.thread_id AND latest.checkpoint_ns = {t}.checkpoint_ns)"
     )
-    with checkpointer.cursor() as cursor:  # 持有 saver 的锁，退出时提交
-        for table in ("writes", "checkpoints"):  # 先删 writes：它按 checkpoints 里的最新 id 比较，checkpoints 最后删
-            cursor.execute(f"DELETE FROM {table} WHERE thread_id = ? AND checkpoint_id < {latest.format(t=table)}", (thread_id,))
+    if isinstance(checkpointer, SqliteSaver):
+        with checkpointer.cursor() as cursor:
+            for table in ("writes", "checkpoints"):
+                cursor.execute(
+                    f"DELETE FROM {table} WHERE thread_id = ? AND checkpoint_id < {latest.format(t=table)}",
+                    (thread_id,),
+                )
+        return
+    if type(checkpointer).__name__ == "PostgresSaver" and hasattr(checkpointer, "conn"):
+        with checkpointer.conn.cursor() as cursor:
+            for table in ("checkpoint_writes", "checkpoints"):
+                cursor.execute(
+                    f"DELETE FROM {table} WHERE thread_id = %s AND checkpoint_id < {latest.format(t=table)}",
+                    (thread_id,),
+                )
 
 
 class ChatService:
@@ -451,22 +475,21 @@ class ChatService:
         return existed
 
     def close(self) -> None:
-        """关闭 SqliteSaver 独占的那条数据库连接（Database 本身由创建者关闭）。"""
-        if isinstance(self.checkpointer, SqliteSaver):
-            self.checkpointer.conn.close()
+        """关闭 checkpointer 独占的数据库连接（Database 本身由创建者关闭）。"""
+        _close_checkpointer(self.checkpointer)
 
 
 # ---------------------------------------------------------------- 对话 Agent 未就绪时的只读访问
 
 def read_session_history(db: Database, store: ChatStore, session_id: str) -> list[dict] | None:
-    """不依赖对话 Agent（大模型未配置 / 索引为空）：直接用一个 SqliteSaver 读 checkpoint 里的消息，引用编号从库里取。会话不存在返回 None。"""
+    """不依赖对话 Agent（大模型未配置 / 索引为空）：直接用一个 checkpointer 读消息，引用编号从库里取。会话不存在返回 None。"""
     if not store.exists(session_id):
         return None
-    saver = SqliteSaver(db.new_connection())
+    saver = _open_checkpointer(db)
     try:
         checkpoint = saver.get_tuple({"configurable": {"thread_id": session_id}})
     finally:
-        saver.conn.close()
+        _close_checkpointer(saver)
     messages = list(checkpoint.checkpoint["channel_values"].get("messages", [])) if checkpoint else []
     if not messages:
         return None
@@ -477,11 +500,11 @@ def delete_session_offline(db: Database, store: ChatStore, session_id: str) -> b
     """不依赖对话 Agent 的删除：删 checkpointer 的 thread、引用行和会话行。此时没有对话请求在跑，所以不需要会话锁。会话不存在返回 False。"""
     if not store.exists(session_id):
         return False
-    saver = SqliteSaver(db.new_connection())
+    saver = _open_checkpointer(db)
     try:
         saver.delete_thread(session_id)
     finally:
-        saver.conn.close()
+        _close_checkpointer(saver)
     store.delete_session(session_id)
     return True
 
@@ -516,7 +539,7 @@ def build_chat_service(
         checkpointer = InMemorySaver()
         store = ChatStore(Database(":memory:"))
     else:
-        checkpointer = SqliteSaver(db.new_connection())
+        checkpointer = _open_checkpointer(db)
         checkpointer.setup()
         store = ChatStore(db)
     agent = create_agent(

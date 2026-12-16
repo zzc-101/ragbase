@@ -37,14 +37,14 @@ ENV PATH="/opt/venv/bin:$PATH" \
     CHROMA_TELEMETRY_DISABLED=true \
     ANONYMIZED_TELEMETRY=False
 
-# ---- 目标 A：组件版（ragbase.internal，仅核心依赖，无前端、无本地 ML）-------------------------
+# ---- 目标 A：组件版（ragbase.internal，核心依赖 + postgres/pgvector，无前端、无本地 ML）-------
 FROM builder-base AS builder-internal
 COPY pyproject.toml uv.lock README.md ./
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --locked --no-dev --no-install-project
+    uv sync --locked --no-dev --extra postgres --no-install-project
 COPY src ./src
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --locked --no-dev --no-editable
+    uv sync --locked --no-dev --extra postgres --no-editable
 
 FROM runtime-base AS internal
 RUN mkdir -p /data /tmp/ragbase-runtime \

@@ -48,8 +48,10 @@ def validate(settings):
             or any(x in value.lower() for x in ("changeme", "change-me", "replace", "placeholder"))
             or token == settings.api_key):
         raise ValueError("内部服务未启用或服务令牌无效")
-    if settings.vector_store != "chroma" or settings.uses_local_models or provider_problems(settings):
-        raise ValueError("内部服务仅支持 Chroma、远程向量化和远程精排或关闭精排")
+    if settings.vector_store not in ("chroma", "pgvector") or settings.uses_local_models or provider_problems(settings):
+        raise ValueError("内部服务仅支持 Chroma 或 pgvector、远程向量化和远程精排或关闭精排")
+    if settings.vector_store == "pgvector" and not settings.effective_pgvector_url():
+        raise ValueError("pgvector 模式需要配置 RAG_PGVECTOR_URL 或 RAG_DB_URL")
     if not settings.internal_root or not settings.internal_root.is_absolute():
         raise ValueError("请配置独立的绝对数据目录")
     root = settings.internal_root.resolve()
@@ -80,7 +82,15 @@ class Service:
         self.pool = ThreadPoolExecutor(settings.internal_workers)
         self.readers = ThreadPoolExecutor(settings.internal_readers)
         self.slots = threading.BoundedSemaphore(settings.internal_readers)
-        self.db = Database(root / "internal.sqlite", migrations=INTERNAL_MIGRATIONS)
+        if settings.db_url is not None:
+            self.db = Database(
+                settings.db_url.get_secret_value(),
+                migrations=INTERNAL_MIGRATIONS,
+                schema=settings.db_schema,
+                scope="internal",
+            )
+        else:
+            self.db = Database(root / "internal.sqlite", migrations=INTERNAL_MIGRATIONS)
 
         with self.db.transaction() as conn:
             conn.execute(f"UPDATE jobs SET status='failed',error_key='INTERRUPTED',error_reason='进程中断',"
@@ -184,8 +194,10 @@ class Service:
     def history(self, physical, doc):
         if self.db.query("SELECT 1 FROM removed WHERE physical=? AND doc_id=?", (physical, doc)):
             return []
-        return self.db.query("SELECT * FROM jobs WHERE physical=? AND doc_id=? ORDER BY rowid DESC",
-                             (physical, doc))
+        return self.db.query(
+            f"SELECT * FROM jobs WHERE physical=? AND doc_id=? ORDER BY {self.db.rowid_column} DESC",
+            (physical, doc),
+        )
 
     def document(self, ws, kb, doc, revision=None):
         library = self.library(ws, kb)
@@ -338,8 +350,10 @@ class Service:
             generation, counts = self._remaining_index(row, doc) if doc else (None, {})
             with self.db.transaction() as conn:
                 conn.execute("UPDATE libraries SET generation=? WHERE physical=?", (generation, physical))
-                conn.execute("UPDATE jobs SET active=0 WHERE physical=? AND (? IS NULL OR doc_id=?)",
-                             (physical, doc, doc))
+                if doc is None:
+                    conn.execute("UPDATE jobs SET active=0 WHERE physical=?", (physical,))
+                else:
+                    conn.execute("UPDATE jobs SET active=0 WHERE physical=? AND doc_id=?", (physical, doc))
                 conn.executemany("UPDATE jobs SET chunk_count=? WHERE job_id=?",
                                  [(count, job) for job, count in counts.items()])
             self.invalid.discard(physical)

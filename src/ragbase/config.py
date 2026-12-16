@@ -104,7 +104,7 @@ DEFAULT_EMBEDDING_MODEL = "Qwen/Qwen3-Embedding-0.6B"
 DEFAULT_RERANKER_MODEL = "Qwen/Qwen3-Reranker-0.6B"
 
 DEFAULT_COLLECTION = "rag"  # 向量库里的集合名（Chroma collection / Qdrant collection）；RAG_COLLECTION 可改
-VECTOR_STORES = ("chroma", "qdrant")
+VECTOR_STORES = ("chroma", "qdrant", "pgvector")
 
 # 模型提供方：本地（sentence-transformers）或云端 API。
 # embedding: local | openai（OpenAI 兼容的 POST {base}/embeddings）；reranker: local | api（POST {base}/rerank）| none（不精排）
@@ -209,18 +209,22 @@ class Settings(BaseSettings):
     db_dir: Path = Field(default_factory=lambda: project_home() / "chroma_db")  # Chroma 持久化目录（RAG_VECTOR_STORE=chroma 时用）
     meta_file: Path = Field(default_factory=lambda: project_home() / ".ingest_meta.json")  # 增量入库的文件指纹
     db_path: Path | None = None  # 内置 SQLite 数据库文件（会话、题集、体检报告）；留空 = <主目录>/ragbase.db，用 db_file() 取最终位置
+    db_url: SecretStr | None = None  # 远程关系数据库连接串（postgresql://...）；设置后优先使用 PostgreSQL 而非本地 SQLite
+    db_schema: str | None = None  # PostgreSQL 独立 schema 名（如 ragbase / ragbase_internal），方便与其他服务共用同一 PG 库
     kb_root: Path | None = None  # 多知识库根目录；留空 = <主目录>/kbs（或与 db_path 同目录的 kbs），用 kb_root_dir() 取最终位置
     index_info_file: Path | None = None  # 索引的 embedding 签名（提供方 / 模型 / 维度）；留空 = 与 meta_file 同目录的 .index_info.json
     cache_dir: Path = Field(default_factory=lambda: project_home() / ".bm25_cache")  # BM25 分词缓存
     web_dist: Path = Field(default_factory=default_web_dist)  # 前端构建产物：默认 <主目录>/web/dist，没有则用随包的副本；相对路径按主目录解析，目录存在时由 API 服务托管
     max_upload_mb: int = Field(300, ge=1)  # POST /documents 的单文件大小上限（最大的教材 PDF 约 235 MB）
 
-    # 向量库后端：chroma（默认，本地目录 db_dir）或 qdrant（本地嵌入式目录 qdrant_path，或服务端 qdrant_url）
-    vector_store: Literal["chroma", "qdrant"] = "chroma"
+    # 向量库后端：chroma（本地目录）、qdrant（本地或服务端）、pgvector（远程 PostgreSQL + pgvector）
+    vector_store: Literal["chroma", "qdrant", "pgvector"] = "chroma"
     collection: str = Field(DEFAULT_COLLECTION, min_length=1)  # 集合名
     qdrant_path: Path = Field(default_factory=lambda: project_home() / "qdrant_db")  # Qdrant 本地模式的数据目录
     qdrant_url: str | None = None  # 设置后连接 Qdrant 服务端（如 http://localhost:6333），qdrant_path 被忽略
     qdrant_api_key: SecretStr | None = None  # Qdrant 服务端的 API Key（可选）
+    pgvector_url: SecretStr | None = None  # pgvector 连接串（postgresql://...）；留空自动复用 RAG_DB_URL
+    pgvector_schema: str | None = None  # pgvector 所在 schema；留空自动复用 RAG_DB_SCHEMA（默认 public）
 
     # 大模型（默认 OpenAI 兼容协议）：RAG_LLM_*，未设置时回退到旧的 ARK_* 变量名（方舟，同为 OpenAI 兼容）。
     # 注意：validation_alias 会绕过 env_prefix，所以两个名字都要写全；AliasChoices 里靠前的别名优先。
@@ -317,11 +321,35 @@ class Settings(BaseSettings):
         return [item.strip().rstrip("/") for item in value if isinstance(item, str) and item.strip()]
 
     @field_validator(
-        "api_key", "llm_api_key", "eval_llm_api_key", "qdrant_api_key", "embedding_api_key", "reranker_api_key", mode="before"
+        "api_key", "llm_api_key", "eval_llm_api_key", "qdrant_api_key", "embedding_api_key", "reranker_api_key",
+        "db_url", "pgvector_url", mode="before"
     )
     @classmethod
     def _blank_secret_to_none(cls, value):
         return (value.strip() or None) if isinstance(value, str) else value
+
+    @field_validator("db_schema", "pgvector_schema", mode="before")
+    @classmethod
+    def _validate_pg_schema(cls, value):
+        if value is None:
+            return None
+        if isinstance(value, str):
+            value = value.strip()
+            if not value:
+                return None
+            import re
+            if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", value):
+                raise ValueError(f"PostgreSQL schema 名称无效：{value!r}（仅允许字母、数字和下划线，且不能以数字开头）")
+        return value
+
+    def effective_pgvector_url(self) -> str | None:
+        """pgvector 实际使用的连接串：优先 RAG_PGVECTOR_URL，留空复用 RAG_DB_URL。"""
+        raw = self.pgvector_url or self.db_url
+        return raw.get_secret_value() if raw is not None else None
+
+    def effective_pgvector_schema(self) -> str | None:
+        """pgvector 实际使用的 schema：优先 RAG_PGVECTOR_SCHEMA，留空复用 RAG_DB_SCHEMA。"""
+        return self.pgvector_schema or self.db_schema
 
     def llm_config(self, purpose: LlmPurpose = "answer") -> LLMConfig:
         """某用途下生效的大模型参数；eval 的模型 / 地址 / 密钥单独设置了就用它，没设置的沿用回答模型。"""

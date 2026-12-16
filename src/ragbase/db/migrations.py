@@ -182,3 +182,176 @@ def _internal_2_jobs(conn: sqlite3.Connection) -> None:
 
 
 INTERNAL_MIGRATIONS = [_internal_1_catalog, _internal_2_jobs]
+
+
+# ---------------------------------------------------------------- PostgreSQL 迁移（与 SQLite 表结构一一对应）
+
+def _pg_migration_1_meta(conn) -> None:
+    conn.execute("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+
+
+def _pg_migration_2_chat(conn) -> None:
+    conn.execute(
+        "CREATE TABLE chat_sessions ("
+        "session_id TEXT PRIMARY KEY, title TEXT NOT NULL, created_at DOUBLE PRECISION NOT NULL, "
+        "updated_at DOUBLE PRECISION NOT NULL, message_count INTEGER NOT NULL, "
+        "committed_citations INTEGER NOT NULL DEFAULT 0)"
+    )
+    conn.execute("CREATE INDEX idx_chat_sessions_updated ON chat_sessions (updated_at DESC)")
+    conn.execute(
+        "CREATE TABLE chat_citations ("
+        "session_id TEXT NOT NULL, number INTEGER NOT NULL, chunk_key TEXT NOT NULL, document TEXT NOT NULL, "
+        "PRIMARY KEY (session_id, number), UNIQUE (session_id, chunk_key))"
+    )
+
+
+def _pg_migration_3_diagnose(conn) -> None:
+    conn.execute(
+        "CREATE TABLE eval_questions ("
+        "id INTEGER PRIMARY KEY, question TEXT NOT NULL, reference TEXT, difficulty TEXT, type TEXT, source_topic TEXT, "
+        "created_at TEXT NOT NULL, updated_at TEXT NOT NULL)"
+    )
+    conn.execute(
+        "CREATE TABLE diagnose_reports ("
+        "id BIGSERIAL PRIMARY KEY, created_at TEXT NOT NULL, origin TEXT NOT NULL CHECK(origin IN ('cli','web')), "
+        "mode TEXT NOT NULL, question_count INTEGER NOT NULL, params TEXT NOT NULL, summary TEXT NOT NULL, "
+        "recommendations TEXT NOT NULL, records TEXT NOT NULL, extra TEXT NOT NULL)"
+    )
+
+
+def _pg_migration_4_knowledge_bases(conn) -> None:
+    conn.execute(
+        "CREATE TABLE knowledge_bases ("
+        "id TEXT PRIMARY KEY, "
+        "name TEXT NOT NULL UNIQUE, "
+        "description TEXT NOT NULL DEFAULT '', "
+        "collection TEXT NOT NULL, "
+        "chunk_size INTEGER NOT NULL DEFAULT 500, "
+        "chunk_overlap INTEGER NOT NULL DEFAULT 50, "
+        "min_score DOUBLE PRECISION, "
+        "context_min_score DOUBLE PRECISION, "
+        "status TEXT NOT NULL DEFAULT 'ready' CHECK (status IN ('ready', 'rebuilding', 'error')), "
+        "last_error TEXT, "
+        "created_at TEXT NOT NULL, "
+        "updated_at TEXT NOT NULL)"
+    )
+    conn.execute(
+        "INSERT INTO knowledge_bases "
+        "(id, name, description, collection, chunk_size, chunk_overlap, status, created_at, updated_at) "
+        "VALUES ('default', '默认知识库', '', 'rag', 500, 50, 'ready', "
+        "to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'), "
+        "to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'))"
+    )
+    conn.execute("ALTER TABLE chat_sessions ADD COLUMN kb_id TEXT NOT NULL DEFAULT 'default'")
+    conn.execute("ALTER TABLE eval_questions ADD COLUMN kb_id TEXT NOT NULL DEFAULT 'default'")
+    conn.execute("ALTER TABLE diagnose_reports ADD COLUMN kb_id TEXT NOT NULL DEFAULT 'default'")
+    conn.execute("CREATE INDEX idx_chat_sessions_kb ON chat_sessions (kb_id, updated_at DESC)")
+    conn.execute("CREATE INDEX idx_eval_questions_kb ON eval_questions (kb_id)")
+    conn.execute("CREATE INDEX idx_diagnose_reports_kb ON diagnose_reports (kb_id, created_at DESC)")
+
+
+def _pg_migration_5_kb_retrieval_and_prompt(conn) -> None:
+    conn.execute("ALTER TABLE knowledge_bases ADD COLUMN retrieval_mode TEXT")
+    conn.execute("ALTER TABLE knowledge_bases ADD COLUMN rerank_k INTEGER")
+    conn.execute("ALTER TABLE knowledge_bases ADD COLUMN system_prompt TEXT")
+
+
+def _pg_migration_6_llm_models(conn) -> None:
+    conn.execute(
+        """
+        CREATE TABLE llm_models (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL UNIQUE,
+            protocol TEXT NOT NULL DEFAULT 'openai',
+            base_url TEXT NOT NULL,
+            api_key TEXT NOT NULL,
+            model TEXT NOT NULL,
+            temperature DOUBLE PRECISION,
+            max_tokens INTEGER,
+            timeout DOUBLE PRECISION,
+            is_default INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+        """
+    )
+
+
+PG_MIGRATIONS = [
+    _pg_migration_1_meta,
+    _pg_migration_2_chat,
+    _pg_migration_3_diagnose,
+    _pg_migration_4_knowledge_bases,
+    _pg_migration_5_kb_retrieval_and_prompt,
+    _pg_migration_6_llm_models,
+]
+
+
+def _pg_internal_1_catalog(conn) -> None:
+    conn.execute("""CREATE TABLE libraries (
+        ws TEXT, kb TEXT, physical TEXT NOT NULL UNIQUE, original TEXT NOT NULL,
+        config TEXT NOT NULL, generation TEXT, deleted INTEGER DEFAULT 0,
+        PRIMARY KEY(ws, kb))""")
+    conn.execute("""CREATE TABLE requests (
+        ws TEXT, method TEXT, path TEXT, token TEXT, digest TEXT, result TEXT,
+        PRIMARY KEY(ws, method, path, token))""")
+
+
+def _pg_internal_2_jobs(conn) -> None:
+    conn.execute("ALTER TABLE libraries ADD COLUMN cleaning TEXT")
+    conn.execute("""CREATE TABLE jobs (
+        seq BIGSERIAL NOT NULL,
+        job_id TEXT PRIMARY KEY, physical TEXT REFERENCES libraries(physical),
+        doc_id TEXT, revision TEXT, doc_name TEXT, filename TEXT, digest TEXT,
+        params TEXT, status TEXT, created_at TEXT, finished_at TEXT,
+        error_key TEXT DEFAULT '', error_reason TEXT DEFAULT '', trace TEXT,
+        active INTEGER DEFAULT 0, chunk_count INTEGER DEFAULT 0, usage TEXT)""")
+    conn.execute("CREATE INDEX by_document ON jobs(physical, doc_id, revision)")
+    conn.execute("CREATE INDEX by_status ON jobs(status, physical)")
+    conn.execute("CREATE UNIQUE INDEX one_active ON jobs(physical, doc_id) WHERE active=1")
+    conn.execute("CREATE TABLE removed (physical TEXT, doc_id TEXT, PRIMARY KEY(physical, doc_id))")
+
+
+PG_INTERNAL_MIGRATIONS = [_pg_internal_1_catalog, _pg_internal_2_jobs]
+
+_PG_VERSION_TABLE = "_ragbase_schema_version"
+
+
+def _ensure_pg_version_table(conn) -> None:
+    conn.execute(
+        f"CREATE TABLE IF NOT EXISTS {_PG_VERSION_TABLE} ("
+        "scope TEXT PRIMARY KEY, version INTEGER NOT NULL)"
+    )
+
+
+def current_version_postgres(conn, scope: str = "standalone") -> int:
+    _ensure_pg_version_table(conn)
+    row = conn.execute(f"SELECT version FROM {_PG_VERSION_TABLE} WHERE scope = ?", (scope,)).fetchone()
+    return int(row[0]) if row else 0
+
+
+def migrate_postgres(conn, migrations=PG_MIGRATIONS, *, scope: str = "standalone") -> int:
+    """PostgreSQL 幂等迁移：使用事务级咨询锁串行化多进程启动，每步迁移与版本号在同一事务中提交。"""
+    lock_key = 0x52414742 if scope == "standalone" else 0x52414749  # 'RAGB' / 'RAGI'
+    _ensure_pg_version_table(conn)
+    for index, step in enumerate(migrations):
+        if current_version_postgres(conn, scope) > index:
+            continue
+        conn.execute("BEGIN")
+        try:
+            conn.execute("SELECT pg_advisory_xact_lock(?)", (lock_key,))
+            if current_version_postgres(conn, scope) > index:
+                conn.execute("ROLLBACK")
+                continue
+            step(conn)
+            conn.execute(
+                f"INSERT INTO {_PG_VERSION_TABLE} (scope, version) VALUES (?, ?) "
+                "ON CONFLICT (scope) DO UPDATE SET version = excluded.version",
+                (scope, index + 1),
+            )
+            conn.execute("COMMIT")
+        except BaseException:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+            raise
+    return current_version_postgres(conn, scope)

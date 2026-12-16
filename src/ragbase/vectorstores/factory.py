@@ -24,6 +24,17 @@ def create_vector_store(settings: Settings | None = None, backend: str | None = 
             url=settings.qdrant_url,
             api_key=api_key,
         )
+    if backend == "pgvector":
+        from ragbase.vectorstores.pgvector import PgVectorStore
+
+        url = settings.effective_pgvector_url()
+        if not url:
+            raise ValueError("RAG_VECTOR_STORE=pgvector 需要配置 RAG_PGVECTOR_URL 或 RAG_DB_URL")
+        return PgVectorStore(
+            url=url,
+            collection=settings.collection,
+            schema=settings.effective_pgvector_schema(),
+        )
     raise ValueError(f"未知的向量库 {backend!r}（RAG_VECTOR_STORE）；可选：{'、'.join(VECTOR_STORES)}")
 
 
