@@ -4,10 +4,18 @@
 
 ## 独立部署
 
-使用 Linux 或 macOS、Python 3.12 和项目锁文件。运行 `uv sync --locked` 后，按[无密钥环境示例](nexusflow.env.example)配置专用服务账号。示例中的地址和模型 ID 需要替换成实际部署值。独立版仍运行 `ragbase serve`，不读取托管库。不要在两种进程间共享环境文件或挂载卷。
+使用 Linux 或 macOS、Python 3.12 和项目锁文件。组件版仅需安装核心依赖（不含 `torch`、本地模型、Agent、评测工具、Qdrant 和独立版前端）：运行 `uv sync --locked --no-dev` 后，按[无密钥环境示例](nexusflow.env.example)配置专用服务账号。示例中的地址和模型 ID 需要替换成实际部署值。独立版仍安装 `--extra full` 并运行 `ragbase serve`，不读取托管库。不要在两种进程间共享环境文件或挂载卷。
+
+也可以通过 Docker 组件目标独立构建和部署：
 
 ```bash
-# 在干净的服务环境中，从项目根目录启动。密钥由服务管理器注入。
+docker build --target internal -t ragbase-internal .
+# 或使用专用编排（需先准备 .env.internal 并注入 RAG_INTERNAL_TOKEN）：
+docker compose -f docker-compose.internal.yml up -d --build
+```
+
+```bash
+# 源码运行：在干净的服务环境中，从项目根目录启动。密钥由服务管理器注入。
 set -a
 . ./docs/nexusflow.env.example
 set +a

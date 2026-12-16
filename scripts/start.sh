@@ -26,7 +26,7 @@ done
 
 # 项目主目录：RAG_HOME，未设置则为仓库根目录（与直接在仓库里运行 ragbase 一致）
 export RAG_HOME="${RAG_HOME:-$ROOT}"
-RAGBASE=(uv run --locked ragbase)
+RAGBASE=(uv run --locked --extra full ragbase)
 
 step "1/7 检查 uv"
 if ! command -v uv >/dev/null 2>&1; then
@@ -34,8 +34,8 @@ if ! command -v uv >/dev/null 2>&1; then
 fi
 ok "$(uv --version)"
 
-step "2/7 安装 Python 依赖（uv sync --locked）"
-uv sync --locked
+step "2/7 安装 Python 依赖（uv sync --locked --extra full）"
+uv sync --locked --extra full
 ok "依赖就绪（需要 Python >= 3.12，本机没有时 uv 会自动下载）"
 
 step "3/7 Web 界面"

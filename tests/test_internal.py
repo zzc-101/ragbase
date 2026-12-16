@@ -374,7 +374,11 @@ def test_a12_response_limit():
 
 
 def test_a13_standalone():
+    import importlib.util
     import sqlite3
+    if importlib.util.find_spec("langchain") is None:
+        print("跳过：test_a13_standalone（当前为组件版核心环境，未安装独立版 Agent 依赖）")
+        return
     from ragbase.db import MIGRATIONS, migrate
     from ragbase.config import Settings
     from ragbase.api.app import create_app as standalone

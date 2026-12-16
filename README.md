@@ -49,7 +49,9 @@ cp .env.example .env              # 编辑 .env：填 RAG_LLM_*；对外开放�
 mkdir -p ragbase-home/data        # 项目主目录（挂载为容器内 /data）；把文档放进 ragbase-home/data/
 docker compose run --rm ragbase models download   # 首次：下载模型到 ragbase-models 卷（约 2.2 GB）
 docker compose run --rm ragbase ingest            # 建立索引
-docker compose up -d --build                      # 启动
+docker compose up -d --build                      # 启动完整版
+# 仅部署给其他项目提供检索能力的轻量化组件版（无前端、无 torch/Agent/评测）：
+# cp docs/nexusflow.env.example .env.internal && docker compose -f docker-compose.internal.yml up -d --build
 ```
 
 国内网络下载模型慢：`HF_ENDPOINT=https://hf-mirror.com docker compose run --rm ragbase models download`。卷、端口、Qdrant、新增文档等见 [docs/deployment.md](docs/deployment.md)。
@@ -66,7 +68,7 @@ scripts/start.sh                  # 国内网络：HF_ENDPOINT=https://hf-mirror
 ### 路径 C：手动
 
 ```bash
-uv sync                           # 需要 Python >= 3.12 和 uv（https://docs.astral.sh/uv/）
+uv sync --extra full              # 完整版依赖（需要 Python >= 3.12 和 uv）；仅组件版用 uv sync --no-dev
 uv run ragbase init               # 生成 data/、.env、bm25_userdict.txt（不覆盖已有文件）
 $EDITOR .env                      # 填 RAG_LLM_BASE_URL / RAG_LLM_API_KEY / RAG_LLM_MODEL
 uv run ragbase models download    # 下载 embedding + reranker（已缓存则跳过）
@@ -170,8 +172,8 @@ curl -s -X POST http://127.0.0.1:8000/ask -H 'Content-Type: application/json' \
 ## 开发
 
 ```bash
-uv sync                                  # 开发环境
-uv run python tests/run_all.py           # 全部单元测试（不加载模型、不调用真实大模型）
+uv sync --extra full                     # 完整版开发环境（仅组件版用 uv sync --no-dev）
+uv run --extra full python tests/run_all.py  # 全部单元测试（不加载模型、不调用真实大模型）
 cd web && pnpm install && pnpm dev       # 前端热更新，代理到 127.0.0.1:8000
 ```
 

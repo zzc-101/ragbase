@@ -1,0 +1,36 @@
+# ragbase 组件版（内部知识库能力服务，供 NexusFlow 或其他后端集成）部署编排：
+#   1) cp docs/nexusflow.env.example .env.internal
+#      编辑 .env.internal：配置 RAG_EMBEDDING_* / RAG_RERANKER_*（不要复用独立版 .env）
+#      并注入高熵 RAG_INTERNAL_TOKEN（例如：openssl rand -hex 32）
+#   2) docker compose -f docker-compose.internal.yml up -d --build
+#   3) curl -fsS http://127.0.0.1:18081/health
+#
+# 安全与隔离约束（详见 docs/nexusflow-internal.md）：
+# - 不与独立版共享环境文件、数据卷或端口；一个数据卷仅运行一个单进程单 worker 容器。
+# - 默认仅绑定本机回环地址，禁止将 RAG_INTERNAL_TOKEN 暴露给浏览器或公网。
+
+services:
+  ragbase-internal:
+    build:
+      context: .
+      target: internal
+    image: ragbase-internal:local
+    ports:
+      - "${RAG_INTERNAL_BIND:-127.0.0.1}:${RAG_INTERNAL_PORT:-18081}:18081"
+    env_file:
+      - path: .env.internal
+        required: false
+    environment:
+      # 容器内固定使用独立目录，防止 .env.internal 中遗留宿主机路径导致校验失败
+      RAG_HOME: /tmp/ragbase-runtime
+      RAG_INTERNAL_ROOT: /data
+      RAG_INTERNAL_ENABLED: "true"
+      RAG_HOST: 0.0.0.0
+      RAG_PORT: "18081"
+      RAG_INTERNAL_TOKEN: ${RAG_INTERNAL_TOKEN:?请先注入高熵 RAG_INTERNAL_TOKEN}
+    volumes:
+      - ragbase-internal-data:/data
+    restart: unless-stopped
+
+volumes:
+  ragbase-internal-data:
